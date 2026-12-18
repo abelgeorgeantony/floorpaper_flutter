@@ -1,5 +1,41 @@
 import 'dart:ui';
 
+/// How tiles repeat across the wallpaper canvas.
+enum TilePatternMode {
+  /// Standard rectangular repeat (`TileMode.repeated`).
+  grid,
+
+  /// Alternate rows shifted horizontally by 50% (running bond / brick).
+  brick,
+
+  /// Alternate columns shifted vertically by 50% (half-drop).
+  halfDrop,
+
+  /// Alternating mirrored repeat (`TileMode.mirror`) — hides edges on
+  /// non-seamless images and photos.
+  mirror;
+
+  String get label {
+    switch (this) {
+      case TilePatternMode.grid:
+        return 'Grid';
+      case TilePatternMode.brick:
+        return 'Brick';
+      case TilePatternMode.halfDrop:
+        return 'Half-drop';
+      case TilePatternMode.mirror:
+        return 'Mirror';
+    }
+  }
+
+  static TilePatternMode fromName(String? raw) {
+    return TilePatternMode.values.firstWhere(
+      (m) => m.name == raw,
+      orElse: () => TilePatternMode.grid,
+    );
+  }
+}
+
 class TilingConfig {
   final int? columns;
   final int? rows;
@@ -26,6 +62,17 @@ class TilingConfig {
   /// rotate the tile clockwise on screen; negative counter-clockwise.
   final int rotationDegrees;
 
+  /// When true, uses nearest-neighbor sampling (`FilterQuality.none`) to keep
+  /// pixel-art and 1-bit monochrome tiles razor-sharp when scaled up.
+  final bool crispPixels;
+
+  /// Repetition layout mode (standard grid, brick stagger, half-drop, mirror).
+  final TilePatternMode patternMode;
+
+  /// Optional foreground tint applied via `BlendMode.srcIn` (ideal for 1-bit
+  /// transparent monochrome patterns paired with any background color).
+  final Color? tintColor;
+
   const TilingConfig({
     this.columns,
     this.rows,
@@ -34,5 +81,8 @@ class TilingConfig {
     this.offsetX = 0.0,
     this.offsetY = 0.0,
     this.rotationDegrees = 0,
+    this.crispPixels = false,
+    this.patternMode = TilePatternMode.grid,
+    this.tintColor,
   });
 }

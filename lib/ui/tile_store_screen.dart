@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../models/remote_catalog.dart';
 import '../services/download_manager.dart';
+import 'tile_preview_screen.dart';
 
 class TileStoreScreen extends StatefulWidget {
   const TileStoreScreen({super.key});
@@ -13,30 +14,25 @@ class TileStoreScreen extends StatefulWidget {
 
 class _TileStoreScreenState extends State<TileStoreScreen> {
   final DownloadManager _manager = DownloadManager.instance;
+  final TextEditingController _searchController = TextEditingController();
 
   late Future<RemoteCatalog> _catalogFuture = _loadCatalog();
   String? _selectedCategory;
   String _query = '';
 
-  /// Tasks already reported via a snackbar. Prevents re-showing the same
-  /// completion message on every manager notification, and ensures a toast
-  /// is surfaced when the user returns to the store after a background
-  /// download completed.
   final Set<String> _reportedTasks = {};
 
   @override
   void initState() {
     super.initState();
     _manager.addListener(_onManagerChanged);
-    // Catch any tasks that completed while this screen was off-stack.
     WidgetsBinding.instance.addPostFrameCallback((_) => _onManagerChanged());
   }
 
   @override
   void dispose() {
     _manager.removeListener(_onManagerChanged);
-    // NOTE: deliberately do NOT dispose _manager.repository — that lives for
-    // the whole app lifetime so background downloads survive this screen.
+    _searchController.dispose();
     super.dispose();
   }
 
@@ -45,25 +41,48 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
 
     setState(() {});
 
-    // Report finished tasks via snackbar, then clear them so the UI settles.
+    // Collect all newly finished tasks and coalesce into a single snackbar
+    // so multiple background downloads never flood the user with 20 toasts.
+    final finishedKeys = <String>[];
+    final messages = <String>[];
+    var successCount = 0;
+    var failedCount = 0;
+
     for (final task in _manager.tasks.values.toList()) {
-      if (task.status == DownloadStatus.running) continue;
+      if (task.isActive) continue;
       if (_reportedTasks.contains(task.key)) continue;
       _reportedTasks.add(task.key);
+      finishedKeys.add(task.key);
 
-      final key = task.key;
-      final message = task.message ??
-          (task.status == DownloadStatus.success
-              ? '${task.label} downloaded.'
-              : 'Could not download ${task.label}.');
-
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        _reportedTasks.remove(key);
-        _toast(message);
-        _manager.clearTask(key);
-      });
+      if (task.status == DownloadStatus.cancelled) continue;
+      if (task.status == DownloadStatus.success) {
+        successCount++;
+        if (task.message != null) messages.add(task.message!);
+      } else if (task.status == DownloadStatus.failed) {
+        failedCount++;
+        if (task.message != null) messages.add(task.message!);
+      }
     }
+
+    if (finishedKeys.isEmpty) return;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      for (final key in finishedKeys) {
+        _reportedTasks.remove(key);
+        _manager.clearTask(key);
+      }
+
+      if (messages.length == 1) {
+        _toast(messages.first);
+      } else if (successCount > 0 || failedCount > 0) {
+        final summary = <String>[
+          if (successCount > 0) '$successCount download(s) finished',
+          if (failedCount > 0) '$failedCount failed',
+        ].join(', ');
+        _toast('$summary.');
+      }
+    });
   }
 
   Future<RemoteCatalog> _loadCatalog({bool forceRefresh = false}) async {
@@ -74,6 +93,7 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
   }
 
   void _refresh() {
+    _searchController.clear();
     setState(() {
       _selectedCategory = null;
       _query = '';
@@ -82,12 +102,12 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
   }
 
   void _toast(String message) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(content: Text(message)));
   }
 
   void _download(RemoteCatalog catalog, RemoteTile tile) {
-    // Fire-and-forget: the manager handles progress + completion.
     _manager.downloadTile(catalog, tile);
   }
 
@@ -95,9 +115,47 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
     _manager.downloadPack(catalog, category);
   }
 
-  Future<void> _delete(RemoteTile tile) async {
-    await _manager.repository.store.delete(tile.id);
-    await _manager.refreshDownloadedIds();
+  Future<void> _deleteTile(RemoteTile tile) async {
+    await _manager.deleteTile(tile.id);
+    if (mounted) _toast('Removed ${tile.name}.');
+  }
+
+  Future<void> _deletePack(RemoteCategory category, int downloadedCount) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Remove ${category.name} pack?'),
+        content: Text(
+          'Delete $downloadedCount downloaded tile(s) in ${category.name} from your device?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final removed = await _manager.deleteCategory(category.id);
+    if (mounted && removed > 0) {
+      _toast('Removed $removed tile(s) from ${category.name}.');
+    }
+  }
+
+  void _previewRemoteTile(RemoteCatalog catalog, RemoteTile tile) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => TilePreviewScreen(
+          remoteCatalog: catalog,
+          remoteTile: tile,
+        ),
+      ),
+    );
   }
 
   String _formatSize(int bytes) {
@@ -109,8 +167,7 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
 
   List<RemoteTile> _filterTiles(RemoteCatalog catalog) {
     final selected = _selectedCategory;
-    final base =
-        selected == null ? catalog.tiles : catalog.tilesIn(selected);
+    final base = selected == null ? catalog.tiles : catalog.tilesIn(selected);
     final q = _query.trim().toLowerCase();
     if (q.isEmpty) return base;
     return base.where((t) => t.name.toLowerCase().contains(q)).toList();
@@ -172,9 +229,20 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
           child: TextField(
-            decoration: const InputDecoration(
-              prefixIcon: Icon(Icons.search),
-              hintText: 'Search tiles',
+            controller: _searchController,
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search),
+              hintText: 'Search ${catalog.tiles.length} tiles',
+              suffixIcon: _query.isNotEmpty
+                  ? IconButton(
+                      tooltip: 'Clear search',
+                      icon: const Icon(Icons.clear),
+                      onPressed: () {
+                        _searchController.clear();
+                        setState(() => _query = '');
+                      },
+                    )
+                  : null,
             ),
             onChanged: (v) => setState(() => _query = v),
           ),
@@ -189,7 +257,7 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
                   child: FilterChip(
-                    label: const Text('All'),
+                    label: Text('All (${catalog.tiles.length})'),
                     selected: selected == null,
                     onSelected: (_) =>
                         setState(() => _selectedCategory = null),
@@ -199,7 +267,8 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
                     child: FilterChip(
-                      label: Text('${c.name} (${catalog.tilesIn(c.id).length})'),
+                      // Uses precomputed c.count instead of scanning all tiles on rebuild.
+                      label: Text('${c.name} (${c.count})'),
                       selected: selected == c.id,
                       onSelected: (_) =>
                           setState(() => _selectedCategory = c.id),
@@ -242,27 +311,65 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
     if (pack == null) return const SizedBox.shrink();
 
     final tiles = catalog.tilesIn(category.id);
-    final missing =
-        tiles.where((t) => !_manager.isDownloaded(t.id)).length;
-    final task = _manager.taskFor('pack:${category.id}');
+    final downloaded =
+        tiles.where((t) => _manager.isDownloaded(t.id)).length;
+    final missing = tiles.length - downloaded;
+    final key = 'pack:${category.id}';
+    final task = _manager.taskFor(key);
 
     final Widget action;
-    if (task != null && task.status == DownloadStatus.running) {
-      action = SizedBox(
-        width: 24,
-        height: 24,
-        child: CircularProgressIndicator(
-          strokeWidth: 2,
-          value: task.progress > 0 ? task.progress : null,
-        ),
+    if (task != null && task.isActive) {
+      action = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 22,
+            height: 22,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              value: task.progress > 0 ? task.progress : null,
+            ),
+          ),
+          const SizedBox(width: 4),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            tooltip: 'Cancel download',
+            icon: const Icon(Icons.close, size: 18),
+            onPressed: () => _manager.cancelTask(key),
+          ),
+        ],
       );
     } else if (missing == 0) {
-      action = const Icon(Icons.check_circle_outline, color: Colors.green);
+      action = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.check_circle_outline, color: Colors.green),
+          const SizedBox(width: 4),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            tooltip: 'Remove pack',
+            icon: const Icon(Icons.delete_outline, size: 20),
+            onPressed: () => _deletePack(category, downloaded),
+          ),
+        ],
+      );
     } else {
-      action = FilledButton.tonalIcon(
-        onPressed: () => _downloadPack(catalog, category),
-        icon: const Icon(Icons.download),
-        label: const Text('Download all'),
+      action = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (downloaded > 0)
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: 'Remove downloaded in ${category.name}',
+              icon: const Icon(Icons.delete_outline, size: 20),
+              onPressed: () => _deletePack(category, downloaded),
+            ),
+          FilledButton.tonalIcon(
+            onPressed: () => _downloadPack(catalog, category),
+            icon: const Icon(Icons.download),
+            label: const Text('Download all'),
+          ),
+        ],
       );
     }
 
@@ -282,7 +389,8 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
                   Text('${category.name} pack',
                       style: Theme.of(context).textTheme.titleSmall),
                   Text(
-                    '${tiles.length} tiles · ${_formatSize(pack.sizeBytes)}',
+                    '${category.count} tiles · ${_formatSize(pack.sizeBytes)}'
+                    '${downloaded > 0 ? ' · $downloaded saved' : ''}',
                     style: Theme.of(context).textTheme.labelSmall,
                   ),
                 ],
@@ -307,22 +415,65 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Expanded(
-            child: thumbnail == null
-                ? Container(
-                    color: Colors.white10,
-                    child: const Icon(Icons.image_outlined),
-                  )
-                : CachedNetworkImage(
-                    imageUrl: thumbnail.toString(),
-                    fit: BoxFit.cover,
-                    memCacheWidth: 300,
-                    placeholder: (_, __) =>
-                        Container(color: Colors.white10),
-                    errorWidget: (_, __, ___) => Container(
-                      color: Colors.white10,
-                      child: const Icon(Icons.broken_image_outlined),
+            child: InkWell(
+              onTap: () => _previewRemoteTile(catalog, tile),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  thumbnail == null
+                      ? Container(
+                          color: Colors.white10,
+                          child: const Icon(Icons.image_outlined),
+                        )
+                      : CachedNetworkImage(
+                          imageUrl: thumbnail.toString(),
+                          fit: BoxFit.cover,
+                          memCacheWidth: 300,
+                          placeholder: (_, __) =>
+                              Container(color: Colors.white10),
+                          errorWidget: (_, __, ___) => Container(
+                            color: Colors.white10,
+                            child: const Icon(Icons.broken_image_outlined),
+                          ),
+                        ),
+                  if (tile.animated)
+                    Positioned(
+                      top: 6,
+                      left: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.72),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.play_arrow_rounded,
+                              size: 12,
+                              color: Colors.white,
+                            ),
+                            SizedBox(width: 2),
+                            Text(
+                              'LIVE',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 9,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.6,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                  ),
+                ],
+              ),
+            ),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(8, 6, 8, 2),
@@ -354,18 +505,30 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
   Widget _buildAction(RemoteCatalog catalog, RemoteTile tile) {
     final task = _manager.taskFor(tile.id);
 
-    if (task != null && task.status == DownloadStatus.running) {
+    if (task != null && task.isActive) {
       return SizedBox(
         height: 36,
-        child: Center(
-          child: SizedBox(
-            width: 20,
-            height: 20,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              value: task.progress > 0 ? task.progress : null,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                value: task.progress > 0 ? task.progress : null,
+              ),
             ),
-          ),
+            const SizedBox(width: 4),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+              tooltip: 'Cancel',
+              icon: const Icon(Icons.close, size: 16),
+              onPressed: () => _manager.cancelTask(tile.id),
+            ),
+          ],
         ),
       );
     }
@@ -382,7 +545,7 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
               visualDensity: VisualDensity.compact,
               tooltip: 'Delete download',
               icon: const Icon(Icons.delete_outline, size: 18),
-              onPressed: () => _delete(tile),
+              onPressed: () => _deleteTile(tile),
             ),
           ],
         ),

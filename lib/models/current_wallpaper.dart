@@ -1,3 +1,4 @@
+import 'tiling_config.dart';
 import 'wallpaper_mode.dart';
 import 'wallpaper_target.dart';
 
@@ -5,14 +6,10 @@ class CurrentWallpaper {
   final String tileId;
   final int columns;
 
-  /// TODO(scrolling-pages): Kept for backward compatibility when loading
-  /// older saved records (which may have pages > 1). New saves always use
-  /// `pages: 1` / `mode: singlePage` while the "Enable scrolling" feature
-  /// is on hold.
+  /// Kept for backward compatibility when loading older saved records.
   final int pages;
 
-  /// TODO(scrolling-pages): See [pages]. Only meaningful for legacy records
-  /// that were saved while multi-page scrolling was still exposed in the UI.
+  /// Kept for backward compatibility when loading older saved records.
   final WallpaperMode mode;
 
   final WallpaperTarget target;
@@ -30,6 +27,30 @@ class CurrentWallpaper {
   /// Defaults to 0 so older saved records load without rotation.
   final int rotationDegrees;
 
+  /// True when applied via the native Android live wallpaper service.
+  final bool isLive;
+
+  /// Playback speed multiplier for live wallpapers (range [0.25, 2.0]).
+  final double animationSpeed;
+
+  /// Nearest-neighbor pixel sampling for crisp retro/monochrome tiles.
+  final bool crispPixels;
+
+  /// Repetition pattern mode (grid / brick / halfDrop / mirror).
+  final TilePatternMode patternMode;
+
+  /// Optional ARGB foreground tint applied to transparent/monochrome tiles.
+  final int? tintColor;
+
+  /// Optional continuous drift speed (tiles/sec, 0.0 = off) for live wallpaper.
+  final double driftSpeed;
+
+  /// Drift direction angle in degrees (0..359) when [driftSpeed] > 0.
+  final int driftAngle;
+
+  /// Whether launcher home-screen horizontal parallax is enabled for live mode.
+  final bool parallaxEnabled;
+
   const CurrentWallpaper({
     required this.tileId,
     required this.columns,
@@ -41,14 +62,31 @@ class CurrentWallpaper {
     this.offsetX = 0.0,
     this.offsetY = 0.0,
     this.rotationDegrees = 0,
+    this.isLive = false,
+    this.animationSpeed = 1.0,
+    this.crispPixels = false,
+    this.patternMode = TilePatternMode.grid,
+    this.tintColor,
+    this.driftSpeed = 0.0,
+    this.driftAngle = 0,
+    this.parallaxEnabled = false,
   });
 
   String get configSummary {
-    // TODO(scrolling-pages): Restore the pages/"All pages" display once the
-    // scrolling feature is back. For now we only surface the column count,
-    // so legacy multi-page records don't advertise a mode the app can no
-    // longer reproduce.
-    return 'Columns: $columns';
+    final parts = <String>[];
+    if (isLive) {
+      parts.add(driftSpeed > 0.001 ? 'Live Drift' : 'Live');
+    }
+    parts.add('Columns: $columns');
+    if (patternMode != TilePatternMode.grid) {
+      parts.add(patternMode.label);
+    }
+    if (isLive && (animationSpeed - 1.0).abs() > 0.01) {
+      final s =
+          animationSpeed.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
+      parts.add('$s×');
+    }
+    return parts.join(' · ');
   }
 
   String get targetLabel {
@@ -74,6 +112,14 @@ class CurrentWallpaper {
       'offsetX': offsetX,
       'offsetY': offsetY,
       'rotationDegrees': rotationDegrees,
+      if (isLive) 'isLive': true,
+      if (isLive) 'animationSpeed': animationSpeed,
+      if (crispPixels) 'crispPixels': true,
+      if (patternMode != TilePatternMode.grid) 'patternMode': patternMode.name,
+      if (tintColor != null) 'tintColor': tintColor,
+      if (driftSpeed > 0.001) 'driftSpeed': driftSpeed,
+      if (driftSpeed > 0.001) 'driftAngle': driftAngle,
+      if (parallaxEnabled) 'parallaxEnabled': true,
     };
   }
 
@@ -96,6 +142,14 @@ class CurrentWallpaper {
       offsetX: (json['offsetX'] as num?)?.toDouble() ?? 0.0,
       offsetY: (json['offsetY'] as num?)?.toDouble() ?? 0.0,
       rotationDegrees: (json['rotationDegrees'] as num?)?.toInt() ?? 0,
+      isLive: json['isLive'] as bool? ?? false,
+      animationSpeed: (json['animationSpeed'] as num?)?.toDouble() ?? 1.0,
+      crispPixels: json['crispPixels'] as bool? ?? false,
+      patternMode: TilePatternMode.fromName(json['patternMode'] as String?),
+      tintColor: (json['tintColor'] as num?)?.toInt(),
+      driftSpeed: (json['driftSpeed'] as num?)?.toDouble() ?? 0.0,
+      driftAngle: (json['driftAngle'] as num?)?.toInt() ?? 0,
+      parallaxEnabled: json['parallaxEnabled'] as bool? ?? false,
     );
   }
 }

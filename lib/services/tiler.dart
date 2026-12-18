@@ -8,17 +8,8 @@ import 'package:flutter/services.dart';
 import '../models/tile.dart';
 import '../models/tiling_config.dart';
 
-Future<ui.Image> loadUiImageFromAsset(String assetPath) async {
-  final data = await rootBundle.load(assetPath);
-  final bytes = data.buffer.asUint8List(
-    data.offsetInBytes,
-    data.lengthInBytes,
-  );
-
-  final codec = await ui.instantiateImageCodec(bytes);
-  final frame = await codec.getNextFrame();
-  return frame.image;
-}
+/// Safety cap (~48 MB of decoded RGBA frames) to avoid OOM on oversized GIFs.
+const int _maxDecodedFrameBytes = 48 * 1024 * 1024;
 
 ui.Size computeTileSize({
   required ui.Size sourceSize,
@@ -36,9 +27,10 @@ ui.Size computeTileSize({
   final sourceW = sourceSize.width;
   final sourceH = sourceSize.height;
 
-  // "contentSize" is the *un-rotated* source size. At 45°/135° the source
-  // is the bigger rotated bbox; we use contentSize to scale the cell by the
-  // same expansion factor, so the *content* appears at its original size.
+  // "contentSize" is the *un-rotated*, *un-staggered* source size.
+  // At 45°/135° (or brick/halfDrop 2× composites), sourceSize is bigger;
+  // scaling by contentSize keeps each individual tile cell at the exact
+  // requested column width.
   final contentW = contentSize?.width ?? sourceW;
   final contentH = contentSize?.height ?? sourceH;
 
@@ -46,7 +38,6 @@ ui.Size computeTileSize({
   double tileH;
 
   if (config.columns != null && config.rows != null) {
-    // Explicit grid — honour the user's dimensions, don't auto-grow.
     tileW = canvasW / config.columns!;
     tileH = canvasH / config.rows!;
   } else if (config.columns != null) {
@@ -68,15 +59,16 @@ ui.Size computeTileSize({
 
 /// Builds the 4×4 column-major matrix passed to [ui.ImageShader].
 ///
-/// The matrix maps **image space → canvas space** with scale + offset only.
-/// Rotation is *not* applied here. Instead, callers pass a pre-rotated
-/// source image (see [rotateTileImage]) so the tiling grid stays
-/// axis-aligned while each tile appears rotated.
+/// Maps **image space → canvas space** with scale + offset only.
+/// Rotation is pre-baked into the tile image via [rotateTileImage] so the
+/// tiling grid stays axis-aligned while each tile appears rotated.
 Float64List buildTilingMatrix({
   required ui.Size sourceSize,
   required ui.Size canvasSize,
   required TilingConfig config,
   ui.Size? contentSize,
+  double extraOffsetX = 0.0,
+  double extraOffsetY = 0.0,
 }) {
   final tileSize = computeTileSize(
     sourceSize: sourceSize,
@@ -85,8 +77,17 @@ Float64List buildTilingMatrix({
     contentSize: contentSize,
   );
 
-  final tx = -config.offsetX * tileSize.width;
-  final ty = -config.offsetY * tileSize.height;
+  // Brick doubles height (2 rows) and half-drop doubles width (2 columns),
+  // so use single-cell dimensions when applying fractional tile offsets.
+  final cellW = config.patternMode == TilePatternMode.halfDrop
+      ? tileSize.width / 2.0
+      : tileSize.width;
+  final cellH = config.patternMode == TilePatternMode.brick
+      ? tileSize.height / 2.0
+      : tileSize.height;
+
+  final tx = -(config.offsetX + extraOffsetX) * cellW;
+  final ty = -(config.offsetY + extraOffsetY) * cellH;
 
   return Float64List.fromList([
     tileSize.width / sourceSize.width,
@@ -113,24 +114,9 @@ Float64List buildTilingMatrix({
 ///
 /// - `0°` returns [source] unchanged (no allocation — the caller must
 ///   check for reference equality before disposing).
-/// - `90°` / `180°` / `270°` are **pure pixel permutations**. No resampling
-///   happens, so we deliberately skip supersampling for these angles and
-///   return a pixel-exact rotation (dimensions swap for 90° and 270°).
-///   The tile still tiles seamlessly when the original was seamless.
-/// - Arbitrary angles (notably **45° and 135°**) expand to the rotated
-///   bounding box. These DO involve resampling, so the rotation is rendered
-///   at [supersample]× the final bbox resolution and then downsampled —
-///   an SSAA-style antialiasing pass that preserves much more of the tile's
-///   fine detail than a single bilinear tap per output pixel would.
-///
-/// [supersample] is automatically forced back to 1 for right‑angle rotations
-/// and for intermediates that would exceed [maxDimension].
-///
-/// [fillCorners] (only meaningful for non‑90° angles) replaces the
-/// transparent bbox corners with the wrapped source pattern so the rotated
-/// tile is genuinely seamless at the bbox period.
-///
-/// [maxDimension] caps the longest output side (default 4096).
+/// - `90°` / `180°` / `270°` are **pure pixel permutations** (`supersample = 1`).
+/// - Non-90° angles (45° / 135°) expand to the rotated bounding box and
+///   optionally fill corners with the wrapped source pattern.
 Future<ui.Image> rotateTileImage(
   ui.Image source,
   int degrees, {
@@ -162,11 +148,6 @@ Future<ui.Image> rotateTileImage(
   final outW = (bboxW * scale).round().clamp(1, 1 << 20);
   final outH = (bboxH * scale).round().clamp(1, 1 << 20);
 
-  // Right angles (90/180/270) are exact pixel permutations. Supersampling
-  // them would force the result through a 2× downsample afterwards, and
-  // that downsample is not a box filter (FilterQuality.high is cubic), so
-  // it visibly blurs the perfectly pixel-aligned 90° image. Skip the
-  // supersample pass entirely for these angles so the rotation stays exact.
   int ss = isRightAngle ? 1 : (supersample < 1 ? 1 : supersample);
   if (ss > 1) {
     final longestOut = outW > outH ? outW : outH;
@@ -178,7 +159,6 @@ Future<ui.Image> rotateTileImage(
   final ssW = outW * ss;
   final ssH = outH * ss;
 
-  // ---- Pass 1: draw the rotation (at supersampled resolution when ss > 1).
   final recorder = ui.PictureRecorder();
   final canvas = ui.Canvas(recorder);
 
@@ -188,15 +168,6 @@ Future<ui.Image> rotateTileImage(
   canvas.scale(scale, scale);
 
   if (fillCorners) {
-    // Fill the entire rotated bbox with wrapped source content. Because the
-    // source is drawn via a repeated ImageShader, the pixels that would have
-    // been transparent corners of the rotated square are instead filled with
-    // the pattern that continues from the opposite edge. For a seamless
-    // source at 45°/135° this produces a genuinely seamless tile at the
-    // bbox period — no gaps, no shrink.
-    //
-    // The draw rect is deliberately huge; the shader's TileMode handles the
-    // wrapping, so any size that covers the output bounds works.
     canvas.drawRect(
       ui.Rect.fromLTWH(
         -outW.toDouble() - srcW,
@@ -211,28 +182,15 @@ Future<ui.Image> rotateTileImage(
           ui.TileMode.repeated,
           ui.TileMode.repeated,
           Float64List.fromList([
-            1,
-            0,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            0,
-            1,
-            0,
-            -srcW / 2,
-            -srcH / 2,
-            0,
-            1,
+            1, 0, 0, 0,
+            0, 1, 0, 0,
+            0, 0, 1, 0,
+            -srcW / 2, -srcH / 2, 0, 1,
           ]),
           filterQuality: ui.FilterQuality.high,
         ),
     );
   } else {
-    // Original behaviour: draw the source once, transparent bbox corners.
     canvas.drawImage(
       source,
       ui.Offset(-srcW / 2, -srcH / 2),
@@ -246,10 +204,6 @@ Future<ui.Image> rotateTileImage(
 
   if (ss == 1) return intermediate;
 
-  // ---- Pass 2: downsample the supersampled rotation to the bbox size.
-  // This is only reached for non-90° angles, where the extra antialiasing
-  // actually pays off. Right-angle rotations take the early `return` above
-  // and stay pixel-exact.
   final finalRecorder = ui.PictureRecorder();
   final finalCanvas = ui.Canvas(finalRecorder);
   finalCanvas.drawImageRect(
@@ -265,27 +219,95 @@ Future<ui.Image> rotateTileImage(
   return result;
 }
 
-/// Renders a tiled image.
+/// Builds a seamless 2-row (`brick`) or 2-column (`halfDrop`) periodic tile
+/// so staggered patterns still render in one GPU [ui.ImageShader] draw call.
 ///
-/// [previewPaddingPx] (default 0) inflates the output by this many pixels on
-/// every side so the caller can display the pattern *continuing* past the
-/// actual wallpaper bounds — the "boundary cache". Inside the inflated canvas
-/// a thin white border is drawn exactly at the wallpaper bounds, and (when
-/// [previewDimOutside] is true) the area outside the border is dimmed so the
-/// boundary is obvious.
-///
-/// The final wallpaper render must always pass `previewPaddingPx: 0`.
+/// Returns [source] unchanged for [TilePatternMode.grid] and
+/// [TilePatternMode.mirror] (caller must check identity before disposing).
+Future<ui.Image> preparePatternImage(
+  ui.Image source,
+  TilePatternMode mode,
+) async {
+  if (mode != TilePatternMode.brick && mode != TilePatternMode.halfDrop) {
+    return source;
+  }
+
+  final w = source.width;
+  final h = source.height;
+  if (w <= 0 || h <= 0) return source;
+
+  final recorder = ui.PictureRecorder();
+  final canvas = ui.Canvas(recorder);
+  final paint = ui.Paint();
+
+  if (mode == TilePatternMode.brick) {
+    final halfW = w / 2.0;
+    canvas.drawImage(source, ui.Offset.zero, paint);
+    canvas.drawImage(source, ui.Offset(halfW, h.toDouble()), paint);
+    canvas.drawImage(source, ui.Offset(halfW - w, h.toDouble()), paint);
+    final pic = recorder.endRecording();
+    final out = await pic.toImage(w, h * 2);
+    pic.dispose();
+    return out;
+  } else {
+    final halfH = h / 2.0;
+    canvas.drawImage(source, ui.Offset.zero, paint);
+    canvas.drawImage(source, ui.Offset(w.toDouble(), halfH), paint);
+    canvas.drawImage(source, ui.Offset(w.toDouble(), halfH - h), paint);
+    final pic = recorder.endRecording();
+    final out = await pic.toImage(w * 2, h);
+    pic.dispose();
+    return out;
+  }
+}
+
+/// Pre-rotates and/or staggers every frame in [frames] for real-time preview.
+Future<List<ui.Image>> prepareTileFrames(
+  List<ui.Image> frames, {
+  required int degrees,
+  required TilePatternMode patternMode,
+  int maxDimension = 1024,
+  bool fillCorners = false,
+}) async {
+  final prepared = <ui.Image>[];
+  try {
+    for (final frame in frames) {
+      final rotated = degrees == 0
+          ? frame
+          : await rotateTileImage(
+              frame,
+              degrees,
+              maxDimension: maxDimension,
+              fillCorners: fillCorners,
+            );
+      try {
+        final patterned = await preparePatternImage(rotated, patternMode);
+        if (patterned != rotated && rotated != frame) {
+          rotated.dispose();
+        }
+        prepared.add(patterned);
+      } catch (_) {
+        if (rotated != frame) rotated.dispose();
+        rethrow;
+      }
+    }
+    return prepared;
+  } catch (_) {
+    for (final img in prepared) {
+      if (!frames.contains(img)) img.dispose();
+    }
+    rethrow;
+  }
+}
+
+/// Renders a tiled image suitable for setting as a static Android wallpaper,
+/// saving to gallery, or sharing.
 Future<ui.Image> renderTiledImage({
   required ui.Image source,
   required int canvasWidth,
   required int canvasHeight,
   required TilingConfig config,
-  int previewPaddingPx = 0,
-  bool previewDimOutside = true,
 }) async {
-  // Fill corners only at 45°/135° — the angles where the bbox is a genuine
-  // fundamental domain of the rotated lattice. At 90° multiples bbox ==
-  // source, so we skip the shader entirely.
   final needsFill =
       config.rotationDegrees != 0 && config.rotationDegrees % 90 != 0;
 
@@ -297,96 +319,74 @@ Future<ui.Image> renderTiledImage({
           fillCorners: needsFill,
         );
 
+  ui.Image? patternSource;
   try {
-    final pad = previewPaddingPx < 0 ? 0 : previewPaddingPx;
-    final outputWidth = canvasWidth + pad * 2;
-    final outputHeight = canvasHeight + pad * 2;
-    final outputSize = ui.Size(outputWidth.toDouble(), outputHeight.toDouble());
+    patternSource =
+        await preparePatternImage(rotatedSource, config.patternMode);
 
-    final logicalCanvasSize =
-        ui.Size(canvasWidth.toDouble(), canvasHeight.toDouble());
-
-    final rotatedSourceSize = ui.Size(
-      rotatedSource.width.toDouble(),
-      rotatedSource.height.toDouble(),
+    final outputSize = ui.Size(canvasWidth.toDouble(), canvasHeight.toDouble());
+    final sourceSize = ui.Size(
+      patternSource.width.toDouble(),
+      patternSource.height.toDouble(),
     );
-
-    // Original (pre-rotation) dimensions — the "true size" of the content.
     final contentSize = ui.Size(
       source.width.toDouble(),
       source.height.toDouble(),
     );
 
     final matrix = buildTilingMatrix(
-      sourceSize: rotatedSourceSize,
-      canvasSize: logicalCanvasSize,
+      sourceSize: sourceSize,
+      canvasSize: outputSize,
       config: config,
       contentSize: contentSize,
     );
 
+    final tileMode = config.patternMode == TilePatternMode.mirror
+        ? ui.TileMode.mirror
+        : ui.TileMode.repeated;
+    final filterQuality =
+        config.crispPixels ? ui.FilterQuality.none : ui.FilterQuality.high;
+
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder, ui.Offset.zero & outputSize);
 
-    // Backdrop for transparent corners of rotated tiles.
     canvas.drawRect(
       ui.Offset.zero & outputSize,
       ui.Paint()..color = config.backgroundColor,
     );
 
-    // Tiled pattern across the entire (possibly padded) canvas.
-    canvas.drawPaint(
-      ui.Paint()
-        ..shader = ui.ImageShader(
-          rotatedSource,
-          ui.TileMode.repeated,
-          ui.TileMode.repeated,
-          matrix,
-          filterQuality: ui.FilterQuality.high,
-        ),
-    );
-
-    // Preview-only chrome: dim outside + border at the wallpaper bounds.
-    if (pad > 0) {
-      final padF = pad.toDouble();
-      final innerRect = ui.Rect.fromLTWH(
-        padF,
-        padF,
-        canvasWidth.toDouble(),
-        canvasHeight.toDouble(),
+    final paint = ui.Paint()
+      ..filterQuality = filterQuality
+      ..shader = ui.ImageShader(
+        patternSource,
+        tileMode,
+        tileMode,
+        matrix,
+        filterQuality: filterQuality,
       );
-
-      if (previewDimOutside) {
-        final outerPath = ui.Path()..addRect(ui.Offset.zero & outputSize);
-        outerPath.addRect(innerRect);
-        outerPath.fillType = ui.PathFillType.evenOdd;
-        canvas.drawPath(
-          outerPath,
-          ui.Paint()..color = const ui.Color(0x80000000),
-        );
-      }
-
-      canvas.drawRect(
-        innerRect,
-        ui.Paint()
-          ..style = ui.PaintingStyle.stroke
-          ..strokeWidth = 1.5
-          ..color = const ui.Color(0xCCFFFFFF),
+    if (config.tintColor != null) {
+      paint.colorFilter = ui.ColorFilter.mode(
+        config.tintColor!,
+        ui.BlendMode.srcIn,
       );
     }
 
+    canvas.drawPaint(paint);
+
     final picture = recorder.endRecording();
-    final output = await picture.toImage(outputWidth, outputHeight);
+    final output = await picture.toImage(canvasWidth, canvasHeight);
     picture.dispose();
     return output;
   } finally {
+    if (patternSource != null &&
+        patternSource != rotatedSource &&
+        patternSource != source) {
+      patternSource.dispose();
+    }
     if (rotatedSource != source) {
       rotatedSource.dispose();
     }
   }
-}
-
-Future<void> disposeImage(ui.Image? image) async {
-  image?.dispose();
 }
 
 Future<File> writeUiImageToFile(
@@ -412,16 +412,76 @@ Future<File> writeUiImageToFile(
   return file;
 }
 
-Future<ui.Image> loadUiImageFromFile(String path) async {
-  final bytes = await File(path).readAsBytes();
-  final codec = await ui.instantiateImageCodec(bytes);
-  final frame = await codec.getNextFrame();
-  return frame.image;
+/// Decoded frame sequence for a static (1 frame) or animated (>1 frames) tile.
+class AnimatedTileFrames {
+  final List<ui.Image> frames;
+  final List<Duration> delays;
+
+  const AnimatedTileFrames({
+    required this.frames,
+    required this.delays,
+  });
+
+  bool get isAnimated => frames.length > 1;
+  ui.Image get first => frames.first;
+
+  void dispose() {
+    for (final img in frames) {
+      img.dispose();
+    }
+  }
 }
 
-/// Loads a tile from wherever it lives (bundled asset or downloaded file).
-Future<ui.Image> loadUiImageForTile(Tile tile) {
-  return tile.source == TileSource.bundled
-      ? loadUiImageFromAsset(tile.path)
-      : loadUiImageFromFile(tile.path);
+Duration _normalizeFrameDelay(Duration raw) {
+  // Match browser / Android GIF timing: 0ms or <=15ms defaults to 100ms.
+  if (raw.inMilliseconds < 16) {
+    return const Duration(milliseconds: 100);
+  }
+  return raw;
+}
+
+/// Decodes every frame from raw encoded image/GIF bytes with a 48 MB RAM cap.
+Future<AnimatedTileFrames> loadTileFramesFromBytes(Uint8List bytes) async {
+  final codec = await ui.instantiateImageCodec(bytes);
+  try {
+    final count = codec.frameCount < 1 ? 1 : codec.frameCount;
+    final frames = <ui.Image>[];
+    final delays = <Duration>[];
+    var totalBytes = 0;
+
+    try {
+      for (var i = 0; i < count; i++) {
+        final info = await codec.getNextFrame();
+        final frameBytes = info.image.width * info.image.height * 4;
+        if (frames.isNotEmpty && totalBytes + frameBytes > _maxDecodedFrameBytes) {
+          info.image.dispose();
+          break;
+        }
+        frames.add(info.image);
+        delays.add(_normalizeFrameDelay(info.duration));
+        totalBytes += frameBytes;
+      }
+    } catch (_) {
+      for (final img in frames) {
+        img.dispose();
+      }
+      rethrow;
+    }
+    return AnimatedTileFrames(frames: frames, delays: delays);
+  } finally {
+    codec.dispose();
+  }
+}
+
+/// Decodes every frame of [tile] (1 frame for static images, all frames for
+/// animated GIFs/WebPs).
+Future<AnimatedTileFrames> loadTileFramesForTile(Tile tile) async {
+  final Uint8List bytes;
+  if (tile.source == TileSource.bundled) {
+    final data = await rootBundle.load(tile.path);
+    bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+  } else {
+    bytes = await File(tile.path).readAsBytes();
+  }
+  return loadTileFramesFromBytes(bytes);
 }

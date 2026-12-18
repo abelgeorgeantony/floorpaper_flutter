@@ -35,6 +35,15 @@ class CurrentWallpaperStore {
     await tmp.rename(file.path);
   }
 
+  Future<void> clearFor(WallpaperTarget target) async {
+    try {
+      final file = await _fileFor(target);
+      if (await file.exists()) await file.delete();
+    } catch (_) {
+      // Best-effort cleanup.
+    }
+  }
+
   Future<CurrentWallpaper?> loadFor(WallpaperTarget target) async {
     try {
       final file = await _fileFor(target);
@@ -60,12 +69,5 @@ class CurrentWallpaperStore {
     } catch (_) {
       return null;
     }
-  }
-
-  /// Whichever record was saved most recently. Kept for compatibility with
-  /// call sites that don't care about a specific target.
-  Future<CurrentWallpaper?> load() async {
-    return await loadFor(WallpaperTarget.home) ??
-        await loadFor(WallpaperTarget.lock);
   }
 }

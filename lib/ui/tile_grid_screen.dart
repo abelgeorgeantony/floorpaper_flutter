@@ -1,14 +1,21 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/current_wallpaper.dart';
 import '../models/tile.dart';
 import '../models/wallpaper_target.dart';
+import '../services/app_settings_store.dart';
 import '../services/current_wallpaper_store.dart';
+import '../services/download_manager.dart';
 import '../services/tile_repository.dart';
+import '../services/tiler.dart';
+import '../services/wallpaper_service.dart';
 import 'tile_preview_screen.dart';
 import 'tile_store_screen.dart';
+
+enum _TileSort { recent, nameAsc, category, liveFirst }
 
 class TileGridScreen extends StatefulWidget {
   const TileGridScreen({super.key});
@@ -17,19 +24,15 @@ class TileGridScreen extends StatefulWidget {
   State<TileGridScreen> createState() => _TileGridScreenState();
 }
 
-class _TileGridScreenState extends State<TileGridScreen> {
+class _TileGridScreenState extends State<TileGridScreen>
+    with WidgetsBindingObserver {
   final TileRepository _repository = TileRepository();
   final CurrentWallpaperStore _currentWallpaperStore = CurrentWallpaperStore();
+  final WallpaperService _wallpaperService = WallpaperService();
+  final DownloadManager _downloadManager = DownloadManager.instance;
+  final AppSettings _settings = AppSettings.instance;
 
-  // Scroll controller so we can snap back to the top after a wallpaper is
-  // applied, revealing the "Current wallpaper" info card(s).
   final ScrollController _scrollController = ScrollController();
-
-  /// Created lazily the first time two current-wallpaper entries exist, then
-  /// kept for the widget's lifetime. Its initialPage is an arbitrary large
-  /// even number so the user can swipe left or right from the outset; the
-  /// actual item is picked via `index % entries.length` in the PageView, so
-  /// the carousel is circular regardless of where they start.
   PageController? _carouselController;
 
   bool _initialLoading = true;
@@ -38,30 +41,74 @@ class _TileGridScreenState extends State<TileGridScreen> {
   List<Tile> _tiles = [];
   CurrentWallpaper? _homeWallpaper;
   CurrentWallpaper? _lockWallpaper;
+  bool _liveServiceActive = false;
 
-  // Local-tile search.
+  int _lastLibraryVersion = -1;
+
+  // Search, filter & sort state.
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocus = FocusNode();
   bool _searchActive = false;
   String _searchQuery = '';
+  String _selectedFilter = 'all'; // 'all' | 'favorites' | 'live' | categoryId
+  _TileSort _sort = _TileSort.recent;
 
-  // Currently visible card in the home/lock carousel (0 = home, 1 = lock).
-  // Tracked so the page-indicator dots can animate on swipe.
+  // Multi-select deletion for downloaded/custom tiles.
+  final Set<String> _selectedIds = {};
+  bool get _selectionMode => _selectedIds.isNotEmpty;
+
   int _carouselIndex = 0;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _lastLibraryVersion = _downloadManager.libraryVersion;
+    _downloadManager.addListener(_onDownloadManagerChanged);
+    _settings.addListener(_onSettingsChanged);
     _loadInitial();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _downloadManager.removeListener(_onDownloadManagerChanged);
+    _settings.removeListener(_onSettingsChanged);
     _scrollController.dispose();
     _carouselController?.dispose();
     _searchController.dispose();
     _searchFocus.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refreshCurrentOnly();
+      _handlePendingLaunchAction();
+    }
+  }
+
+  void _onDownloadManagerChanged() {
+    if (!mounted) return;
+    if (_downloadManager.libraryVersion != _lastLibraryVersion) {
+      _lastLibraryVersion = _downloadManager.libraryVersion;
+      _refreshAll();
+    }
+  }
+
+  void _onSettingsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _handlePendingLaunchAction() async {
+    final action = await _wallpaperService.consumeLaunchAction();
+    if (action != 'live_settings' || !mounted) return;
+    final current = _homeWallpaper;
+    if (current == null) return;
+    final tile = _findTile(current.tileId);
+    if (tile == null) return;
+    _openCurrentWallpaper(tile, current);
   }
 
   Future<void> _loadInitial() async {
@@ -75,6 +122,7 @@ class _TileGridScreenState extends State<TileGridScreen> {
         _repository.loadAllLocalTiles(),
         _currentWallpaperStore.loadFor(WallpaperTarget.home),
         _currentWallpaperStore.loadFor(WallpaperTarget.lock),
+        _wallpaperService.isLiveWallpaperActive().catchError((_) => false),
       ]);
 
       if (!mounted) return;
@@ -83,8 +131,11 @@ class _TileGridScreenState extends State<TileGridScreen> {
         _tiles = results[0] as List<Tile>;
         _homeWallpaper = results[1] as CurrentWallpaper?;
         _lockWallpaper = results[2] as CurrentWallpaper?;
+        _liveServiceActive = results[3] as bool;
         _initialLoading = false;
       });
+
+      _handlePendingLaunchAction();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -100,6 +151,7 @@ class _TileGridScreenState extends State<TileGridScreen> {
         _repository.loadAllLocalTiles(),
         _currentWallpaperStore.loadFor(WallpaperTarget.home),
         _currentWallpaperStore.loadFor(WallpaperTarget.lock),
+        _wallpaperService.isLiveWallpaperActive().catchError((_) => false),
       ]);
 
       if (!mounted) return;
@@ -108,6 +160,8 @@ class _TileGridScreenState extends State<TileGridScreen> {
         _tiles = results[0] as List<Tile>;
         _homeWallpaper = results[1] as CurrentWallpaper?;
         _lockWallpaper = results[2] as CurrentWallpaper?;
+        _liveServiceActive = results[3] as bool;
+        _selectedIds.removeWhere((id) => !_tiles.any((t) => t.id == id));
         _error = null;
       });
     } catch (e) {
@@ -123,11 +177,13 @@ class _TileGridScreenState extends State<TileGridScreen> {
       final results = await Future.wait<Object?>([
         _currentWallpaperStore.loadFor(WallpaperTarget.home),
         _currentWallpaperStore.loadFor(WallpaperTarget.lock),
+        _wallpaperService.isLiveWallpaperActive().catchError((_) => false),
       ]);
       if (!mounted) return;
       setState(() {
         _homeWallpaper = results[0] as CurrentWallpaper?;
         _lockWallpaper = results[1] as CurrentWallpaper?;
+        _liveServiceActive = results[2] as bool;
       });
     } catch (_) {
       if (!mounted) return;
@@ -138,10 +194,70 @@ class _TileGridScreenState extends State<TileGridScreen> {
     }
   }
 
+  List<String> get _availableCategories {
+    final cats = <String>{};
+    for (final t in _tiles) {
+      final c = t.category;
+      if (c != null && c.isNotEmpty) cats.add(c);
+    }
+    final list = cats.toList()..sort();
+    // Keep 'custom' and 'bundled' easy to find near the front.
+    list.sort((a, b) {
+      if (a == 'custom') return -1;
+      if (b == 'custom') return 1;
+      if (a == 'bundled') return -1;
+      if (b == 'bundled') return 1;
+      return a.compareTo(b);
+    });
+    return list;
+  }
+
+  String _prettyCategory(String raw) => raw
+      .replaceAll(RegExp(r'[_-]+'), ' ')
+      .split(' ')
+      .where((w) => w.isNotEmpty)
+      .map((w) => w[0].toUpperCase() + w.substring(1))
+      .join(' ');
+
   List<Tile> get _filteredTiles {
+    Iterable<Tile> result = _tiles;
+
+    switch (_selectedFilter) {
+      case 'all':
+        break;
+      case 'favorites':
+        result = result.where((t) => _settings.isFavorite(t.id));
+      case 'live':
+        result = result.where((t) => t.isAnimated);
+      default:
+        result = result.where((t) => t.category == _selectedFilter);
+    }
+
     final q = _searchQuery.trim().toLowerCase();
-    if (q.isEmpty) return _tiles;
-    return _tiles.where((t) => t.name.toLowerCase().contains(q)).toList();
+    if (q.isNotEmpty) {
+      result = result.where((t) => t.name.toLowerCase().contains(q));
+    }
+
+    final list = result.toList();
+    switch (_sort) {
+      case _TileSort.recent:
+        break;
+      case _TileSort.nameAsc:
+        list.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      case _TileSort.category:
+        list.sort((a, b) {
+          final c = (a.category ?? '').compareTo(b.category ?? '');
+          return c != 0
+              ? c
+              : a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        });
+      case _TileSort.liveFirst:
+        list.sort((a, b) {
+          if (a.isAnimated != b.isAnimated) return a.isAnimated ? -1 : 1;
+          return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        });
+    }
+    return list;
   }
 
   void _toggleSearch() {
@@ -154,8 +270,6 @@ class _TileGridScreenState extends State<TileGridScreen> {
       });
     } else {
       setState(() => _searchActive = true);
-      // The search bar lives at the top of the scroll view; bring it into
-      // view and focus it once the frame that builds it has landed.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _searchFocus.requestFocus();
       });
@@ -169,15 +283,147 @@ class _TileGridScreenState extends State<TileGridScreen> {
     }
   }
 
-  /// Always present as the *first* sliver so the "pop down" animation is a
-  /// pure height change on the top edge, pushing the info bar + grid down.
+  Future<void> _importFromDevice() async {
+    try {
+      final picked = await _wallpaperService.pickImageFromDevice();
+      if (picked == null || !mounted) return;
+
+      final file = File(picked.path);
+      final bytes = await file.readAsBytes();
+      final decoded = await loadTileFramesFromBytes(bytes);
+      final width = decoded.first.width;
+      final height = decoded.first.height;
+      final frameCount = decoded.frames.length;
+      final animated = frameCount > 1;
+      decoded.dispose();
+
+      final imported = await _downloadManager.repository.store.importCustomTile(
+        sourceFile: file,
+        name: picked.displayName,
+        width: width,
+        height: height,
+        animated: animated,
+        frameCount: frameCount,
+      );
+
+      // Clean up temporary picked copy.
+      try {
+        await file.delete();
+      } catch (_) {}
+
+      await _downloadManager.refreshDownloadedIds(bumpVersion: true);
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Imported "${imported.name}".')),
+      );
+      await _openTilePreview(imported);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not import image: $e')),
+      );
+    }
+  }
+
+  void _toggleSelection(Tile tile) {
+    if (tile.source == TileSource.bundled) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Bundled starter tiles cannot be deleted.')),
+      );
+      return;
+    }
+    HapticFeedback.selectionClick();
+    setState(() {
+      if (!_selectedIds.remove(tile.id)) {
+        _selectedIds.add(tile.id);
+      }
+    });
+  }
+
+  Future<void> _deleteSelectedTiles() async {
+    if (_selectedIds.isEmpty) return;
+    final count = _selectedIds.length;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete $count tile${count == 1 ? '' : 's'}?'),
+        content: const Text(
+          'Downloaded tiles can always be re-downloaded from the store. '
+          'Your active live wallpaper stays protected.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final toDelete = _selectedIds.toList();
+    setState(() => _selectedIds.clear());
+    await _downloadManager.deleteTiles(toDelete);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Deleted $count tile${count == 1 ? '' : 's'}.'),
+        ),
+      );
+    }
+  }
+
+  void _showThemePicker() {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'Appearance',
+                  style: Theme.of(ctx).textTheme.titleMedium,
+                ),
+              ),
+            ),
+            for (final mode in [
+              (ThemeMode.system, 'System default', Icons.brightness_auto),
+              (ThemeMode.dark, 'Dark', Icons.dark_mode_outlined),
+              (ThemeMode.light, 'Light', Icons.light_mode_outlined),
+            ])
+              ListTile(
+                leading: Icon(mode.$3),
+                title: Text(mode.$2),
+                trailing: _settings.themeMode == mode.$1
+                    ? const Icon(Icons.check)
+                    : null,
+                onTap: () {
+                  _settings.setThemeMode(mode.$1);
+                  Navigator.pop(ctx);
+                },
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildSearchSliver() {
     return SliverToBoxAdapter(
       child: AnimatedSize(
         duration: const Duration(milliseconds: 200),
         curve: Curves.easeOutCubic,
-        // Reveal from the top edge, not the middle — this is what makes it
-        // feel like the bar "pops down" out of the app bar.
         alignment: Alignment.topCenter,
         clipBehavior: Clip.hardEdge,
         child: _searchActive
@@ -210,13 +456,47 @@ class _TileGridScreenState extends State<TileGridScreen> {
     );
   }
 
-  /// Called after returning from the preview screen. If a wallpaper was
-  /// actually applied (i.e. a record's `appliedAt` changed), this:
-  ///   1) scrolls the grid back to the top so the info bar(s) are visible, and
-  ///   2) focuses the carousel on the target that was *just updated*, so the
-  ///      user sees the fresh info bar instead of whichever one they happened
-  ///      to be looking at before. When both targets changed, home wins.
-  /// If the user only previewed and backed out, nothing changes.
+  Widget _buildFilterSliver() {
+    if (_tiles.isEmpty) return const SliverToBoxAdapter(child: SizedBox.shrink());
+    final categories = _availableCategories;
+    final liveCount = _tiles.where((t) => t.isAnimated).length;
+    final favCount = _tiles.where((t) => _settings.isFavorite(t.id)).length;
+
+    return SliverToBoxAdapter(
+      child: SizedBox(
+        height: 50,
+        child: ListView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+          children: [
+            _filterChip('all', 'All (${_tiles.length})'),
+            if (favCount > 0 || _selectedFilter == 'favorites')
+              _filterChip('favorites', 'Favorites ($favCount)',
+                  icon: Icons.favorite),
+            if (liveCount > 0 || _selectedFilter == 'live')
+              _filterChip('live', 'Live ($liveCount)',
+                  icon: Icons.play_arrow_rounded),
+            for (final c in categories)
+              _filterChip(c, _prettyCategory(c)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _filterChip(String id, String label, {IconData? icon}) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: FilterChip(
+        avatar: icon != null ? Icon(icon, size: 15) : null,
+        label: Text(label),
+        visualDensity: VisualDensity.compact,
+        selected: _selectedFilter == id,
+        onSelected: (_) => setState(() => _selectedFilter = id),
+      ),
+    );
+  }
+
   void _revealAppliedWallpaper({
     DateTime? previousHomeAppliedAt,
     DateTime? previousLockAppliedAt,
@@ -228,11 +508,8 @@ class _TileGridScreenState extends State<TileGridScreen> {
 
     if (!homeChanged && !lockChanged) return;
 
-    // Both changed → show home by default. Only lock changed → show lock.
     final target = homeChanged ? WallpaperTarget.home : WallpaperTarget.lock;
 
-    // Wait for the rebuild triggered by _refreshCurrentOnly() so the
-    // controller is attached and the current-wallpaper sliver exists.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
 
@@ -249,13 +526,6 @@ class _TileGridScreenState extends State<TileGridScreen> {
     });
   }
 
-  /// Scrolls the circular carousel to the card for [target] (if it isn't
-  /// already the visible one). Picks the shorter direction around the
-  /// infinite PageView.
-  ///
-  /// Note: both Home and Lock always have a card now (either a current
-  /// wallpaper or a "not set" placeholder), so the carousel is always at
-  /// least two pages — no "single card, nothing to swipe" early return.
   void _focusCarouselOn(WallpaperTarget target) {
     final controller = _carouselController;
     if (controller == null || !controller.hasClients) return;
@@ -267,7 +537,7 @@ class _TileGridScreenState extends State<TileGridScreen> {
     final currentPage =
         (controller.page ?? controller.initialPage.toDouble()).round();
     final currentMod = currentPage % entries.length;
-    if (currentMod == targetIndex) return; // already showing it
+    if (currentMod == targetIndex) return;
 
     var delta = targetIndex - currentMod;
     if (delta > entries.length / 2) delta -= entries.length;
@@ -284,7 +554,7 @@ class _TileGridScreenState extends State<TileGridScreen> {
     await Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const TileStoreScreen()),
     );
-    if (mounted) _refreshAll();
+    if (mounted) await _refreshAll();
   }
 
   Future<void> _openTilePreview(Tile tile) async {
@@ -304,7 +574,9 @@ class _TileGridScreenState extends State<TileGridScreen> {
   }
 
   Future<void> _openCurrentWallpaper(
-      Tile tile, CurrentWallpaper current) async {
+    Tile tile,
+    CurrentWallpaper current,
+  ) async {
     final prevHome = _homeWallpaper?.appliedAt;
     final prevLock = _lockWallpaper?.appliedAt;
 
@@ -313,14 +585,19 @@ class _TileGridScreenState extends State<TileGridScreen> {
         builder: (_) => TilePreviewScreen(
           tile: tile,
           initialColumns: current.columns,
-          // TODO(scrolling-pages): Re-add `initialPages` / `initialMode` here
-          // once the multi-page scrolling feature is reimplemented on the
-          // preview screen. For now the preview always renders a single
-          // static page, regardless of what the saved record contains.
           initialBackgroundColor: Color(current.backgroundColor),
           initialOffsetX: current.offsetX,
           initialOffsetY: current.offsetY,
           initialRotationDegrees: current.rotationDegrees,
+          initialSpeed: current.isLive ? current.animationSpeed : null,
+          initialCrispPixels: current.crispPixels,
+          initialPatternMode: current.patternMode,
+          initialTintColor:
+              current.tintColor != null ? Color(current.tintColor!) : null,
+          initialDriftSpeed: current.driftSpeed,
+          initialDriftAngle: current.driftAngle,
+          initialParallaxEnabled: current.parallaxEnabled,
+          initialIsLive: current.isLive,
           editingTarget: current.target,
         ),
       ),
@@ -335,12 +612,15 @@ class _TileGridScreenState extends State<TileGridScreen> {
   }
 
   Widget _buildTileImage(Tile tile) {
-    const cacheW = 360;
+    final cacheW = tile.isAnimated ? null : 360;
+    final filterQuality =
+        tile.suggestsCrispPixels ? FilterQuality.none : FilterQuality.low;
     if (tile.source == TileSource.downloaded) {
       return Image.file(
         File(tile.path),
         fit: BoxFit.cover,
         cacheWidth: cacheW,
+        filterQuality: filterQuality,
         gaplessPlayback: true,
         errorBuilder: (_, __, ___) => const ColoredBox(color: Colors.black26),
       );
@@ -349,6 +629,7 @@ class _TileGridScreenState extends State<TileGridScreen> {
       tile.path,
       fit: BoxFit.cover,
       cacheWidth: cacheW,
+      filterQuality: filterQuality,
       gaplessPlayback: true,
       errorBuilder: (_, __, ___) => const ColoredBox(color: Colors.black26),
     );
@@ -361,9 +642,6 @@ class _TileGridScreenState extends State<TileGridScreen> {
     return null;
   }
 
-  /// Always returns exactly two entries — Home first, then Lock — so the
-  /// carousel can render a "not set" placeholder for whichever target the
-  /// user hasn't configured yet.
   List<_CarouselEntry> _buildCarouselEntries() {
     final home = _homeWallpaper;
     final homeTile = home != null ? _findTile(home.tileId) : null;
@@ -385,16 +663,16 @@ class _TileGridScreenState extends State<TileGridScreen> {
     ];
   }
 
-  /// Builds whichever card an entry represents: an actual current-wallpaper
-  /// card if a record is loaded, or a "not set" placeholder otherwise.
   Widget _buildCarouselCard(_CarouselEntry entry) {
     final tile = entry.tile;
     final current = entry.current;
 
     if (tile != null && current != null) {
+      final liveInactive = current.isLive && !_liveServiceActive;
       return _CurrentWallpaperCard(
         tile: tile,
         current: current,
+        liveInactive: liveInactive,
         imageBuilder: _buildTileImage,
         onTap: () => _openCurrentWallpaper(tile, current),
       );
@@ -403,18 +681,10 @@ class _TileGridScreenState extends State<TileGridScreen> {
     return _PlaceholderWallpaperCard(
       target: entry.target,
       hasTiles: _tiles.isNotEmpty,
-      // When there are no local tiles yet, tapping the placeholder is the
-      // shortest path to the store — same destination as the AppBar's
-      // "download more tiles" button.
       onTap: _tiles.isEmpty ? _openTileStore : null,
     );
   }
 
-  /// The home/lock carousel followed by its page-indicator dots.
-  ///
-  /// This is never null: on a fresh install (no wallpaper set) it shows two
-  /// placeholder cards that prompt the user to choose a tile (if local tiles
-  /// exist) or open the tile store (if they don't).
   Widget _buildCurrentWallpaperSliver() {
     final entries = _buildCarouselEntries();
 
@@ -449,8 +719,6 @@ class _TileGridScreenState extends State<TileGridScreen> {
     );
   }
 
-  /// Animated "current page" dots. The active dot stretches into a pill so it
-  /// reads instantly even on small screens.
   Widget _buildCarouselDots(int count) {
     final scheme = Theme.of(context).colorScheme;
     return Row(
@@ -476,23 +744,102 @@ class _TileGridScreenState extends State<TileGridScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Floorpaper'),
-        actions: [
-          IconButton(
-            tooltip: _searchActive ? 'Close search' : 'Search tiles',
-            icon: Icon(_searchActive ? Icons.close : Icons.search),
-            onPressed: _toggleSearch,
-          ),
-          IconButton(
-            tooltip: 'Download more tiles',
-            icon: const Icon(Icons.cloud_download_outlined),
-            onPressed: _openTileStore,
-          ),
-        ],
+    return PopScope(
+      canPop: !_selectionMode,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selectionMode) {
+          setState(() => _selectedIds.clear());
+        }
+      },
+      child: Scaffold(
+        appBar: _selectionMode
+            ? AppBar(
+                leading: IconButton(
+                  tooltip: 'Cancel selection',
+                  icon: const Icon(Icons.close),
+                  onPressed: () => setState(() => _selectedIds.clear()),
+                ),
+                title: Text('${_selectedIds.length} selected'),
+                actions: [
+                  IconButton(
+                    tooltip: 'Delete selected',
+                    icon: const Icon(Icons.delete_outline),
+                    onPressed: _deleteSelectedTiles,
+                  ),
+                ],
+              )
+            : AppBar(
+                title: const Text('Floorpaper'),
+                actions: [
+                  IconButton(
+                    tooltip: _searchActive ? 'Close search' : 'Search tiles',
+                    icon: Icon(_searchActive ? Icons.close : Icons.search),
+                    onPressed: _toggleSearch,
+                  ),
+                  IconButton(
+                    tooltip: 'Import image from device',
+                    icon: const Icon(Icons.add_photo_alternate_outlined),
+                    onPressed: _importFromDevice,
+                  ),
+                  IconButton(
+                    tooltip: 'Download more tiles',
+                    icon: const Icon(Icons.cloud_download_outlined),
+                    onPressed: _openTileStore,
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: 'More options',
+                    onSelected: (value) {
+                      switch (value) {
+                        case 'sort_recent':
+                          setState(() => _sort = _TileSort.recent);
+                        case 'sort_name':
+                          setState(() => _sort = _TileSort.nameAsc);
+                        case 'sort_category':
+                          setState(() => _sort = _TileSort.category);
+                        case 'sort_live':
+                          setState(() => _sort = _TileSort.liveFirst);
+                        case 'theme':
+                          _showThemePicker();
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      CheckedPopupMenuItem(
+                        value: 'sort_recent',
+                        checked: _sort == _TileSort.recent,
+                        child: const Text('Sort: Default'),
+                      ),
+                      CheckedPopupMenuItem(
+                        value: 'sort_name',
+                        checked: _sort == _TileSort.nameAsc,
+                        child: const Text('Sort: Name (A–Z)'),
+                      ),
+                      CheckedPopupMenuItem(
+                        value: 'sort_category',
+                        checked: _sort == _TileSort.category,
+                        child: const Text('Sort: Category'),
+                      ),
+                      CheckedPopupMenuItem(
+                        value: 'sort_live',
+                        checked: _sort == _TileSort.liveFirst,
+                        child: const Text('Sort: Live first'),
+                      ),
+                      const PopupMenuDivider(),
+                      const PopupMenuItem(
+                        value: 'theme',
+                        child: Row(
+                          children: [
+                            Icon(Icons.brightness_6_outlined, size: 18),
+                            SizedBox(width: 10),
+                            Text('Appearance'),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+        body: _buildBody(),
       ),
-      body: _buildBody(),
     );
   }
 
@@ -513,27 +860,26 @@ class _TileGridScreenState extends State<TileGridScreen> {
       onRefresh: _refreshAll,
       child: CustomScrollView(
         controller: _scrollController,
-        // Always scrollable so pull-to-refresh works even when the grid
-        // doesn't overflow the viewport.
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
           _buildSearchSliver(),
-          // Always present now — on a fresh install this renders the two
-          // "not set" placeholder cards + page dots.
           _buildCurrentWallpaperSliver(),
+          _buildFilterSliver(),
           if (_tiles.isEmpty)
             SliverFillRemaining(
               hasScrollBody: false,
               child: _EmptyView(onBrowse: _openTileStore),
             )
-          else if (filtered.isEmpty && query.isNotEmpty)
+          else if (filtered.isEmpty)
             SliverFillRemaining(
               hasScrollBody: false,
               child: Padding(
                 padding: const EdgeInsets.all(24),
                 child: Center(
                   child: Text(
-                    'No tiles match "$query".',
+                    query.isNotEmpty
+                        ? 'No tiles match "$query".'
+                        : 'No tiles in this filter yet.',
                     textAlign: TextAlign.center,
                   ),
                 ),
@@ -541,7 +887,7 @@ class _TileGridScreenState extends State<TileGridScreen> {
             )
           else
             SliverPadding(
-              padding: EdgeInsets.fromLTRB(8, 8, 8, bottomPadding),
+              padding: EdgeInsets.fromLTRB(8, 6, 8, bottomPadding),
               sliver: SliverGrid(
                 gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: 3,
@@ -550,11 +896,20 @@ class _TileGridScreenState extends State<TileGridScreen> {
                   childAspectRatio: 1.0,
                 ),
                 delegate: SliverChildBuilderDelegate(
-                  (context, index) => _TileGridItem(
-                    tile: filtered[index],
-                    imageBuilder: _buildTileImage,
-                    onTap: () => _openTilePreview(filtered[index]),
-                  ),
+                  (context, index) {
+                    final tile = filtered[index];
+                    final selected = _selectedIds.contains(tile.id);
+                    return _TileGridItem(
+                      tile: tile,
+                      isFavorite: _settings.isFavorite(tile.id),
+                      selected: selected,
+                      imageBuilder: _buildTileImage,
+                      onTap: () => _selectionMode
+                          ? _toggleSelection(tile)
+                          : _openTilePreview(tile),
+                      onLongPress: () => _toggleSelection(tile),
+                    );
+                  },
                   childCount: filtered.length,
                 ),
               ),
@@ -565,9 +920,6 @@ class _TileGridScreenState extends State<TileGridScreen> {
   }
 }
 
-/// A single slot in the home/lock carousel. Either [tile] and [current] are
-/// both populated (a real current-wallpaper record), or both are null (the
-/// target is unset and a placeholder should render).
 class _CarouselEntry {
   final WallpaperTarget target;
   final Tile? tile;
@@ -586,65 +938,143 @@ class _CarouselEntry {
 
 class _TileGridItem extends StatelessWidget {
   final Tile tile;
+  final bool isFavorite;
+  final bool selected;
   final Widget Function(Tile) imageBuilder;
   final VoidCallback onTap;
+  final VoidCallback onLongPress;
 
   const _TileGridItem({
     required this.tile,
+    required this.isFavorite,
+    required this.selected,
     required this.imageBuilder,
     required this.onTap,
+    required this.onLongPress,
   });
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return RepaintBoundary(
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(8),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            imageBuilder(tile),
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.center,
-                  end: Alignment.bottomCenter,
-                  colors: [Colors.transparent, Colors.black54],
+      child: Container(
+        decoration: selected
+            ? BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: scheme.primary, width: 2.5),
+              )
+            : null,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              imageBuilder(tile),
+              const DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.center,
+                    end: Alignment.bottomCenter,
+                    colors: [Colors.transparent, Colors.black54],
+                  ),
                 ),
               ),
-            ),
-            Positioned(
-              left: 8,
-              right: 8,
-              bottom: 6,
-              child: Text(
-                tile.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context)
-                    .textTheme
-                    .labelSmall
-                    ?.copyWith(color: Colors.white),
-              ),
-            ),
-            if (tile.source == TileSource.downloaded)
-              const Positioned(
-                top: 4,
-                right: 4,
-                child: Icon(
-                  Icons.cloud_done,
-                  size: 14,
-                  color: Colors.white,
-                  shadows: [
-                    Shadow(color: Colors.black54, blurRadius: 4),
-                  ],
+              if (selected)
+                ColoredBox(
+                  color: scheme.primary.withValues(alpha: 0.25),
+                ),
+              Positioned(
+                left: 8,
+                right: 8,
+                bottom: 6,
+                child: Text(
+                  tile.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context)
+                      .textTheme
+                      .labelSmall
+                      ?.copyWith(color: Colors.white),
                 ),
               ),
-            Material(
-              type: MaterialType.transparency,
-              child: InkWell(onTap: onTap),
-            ),
-          ],
+              if (tile.isAnimated)
+                Positioned(
+                  top: 4,
+                  left: 4,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.72),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.play_arrow_rounded,
+                          size: 11,
+                          color: Colors.white,
+                        ),
+                        SizedBox(width: 1),
+                        Text(
+                          'LIVE',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 9,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              if (selected)
+                Positioned(
+                  top: 4,
+                  right: 4,
+                  child: Icon(
+                    Icons.check_circle,
+                    size: 18,
+                    color: scheme.primary,
+                  ),
+                )
+              else if (isFavorite)
+                const Positioned(
+                  top: 4,
+                  right: 4,
+                  child: Icon(
+                    Icons.favorite,
+                    size: 14,
+                    color: Colors.redAccent,
+                    shadows: [Shadow(color: Colors.black54, blurRadius: 4)],
+                  ),
+                )
+              else if (tile.source == TileSource.downloaded)
+                Positioned(
+                  top: 4,
+                  right: 4,
+                  child: Icon(
+                    tile.isCustom ? Icons.photo_library : Icons.cloud_done,
+                    size: 14,
+                    color: Colors.white,
+                    shadows: const [
+                      Shadow(color: Colors.black54, blurRadius: 4),
+                    ],
+                  ),
+                ),
+              Material(
+                type: MaterialType.transparency,
+                child: InkWell(
+                  onTap: onTap,
+                  onLongPress: onLongPress,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -654,12 +1084,14 @@ class _TileGridItem extends StatelessWidget {
 class _CurrentWallpaperCard extends StatelessWidget {
   final Tile tile;
   final CurrentWallpaper current;
+  final bool liveInactive;
   final Widget Function(Tile) imageBuilder;
   final VoidCallback onTap;
 
   const _CurrentWallpaperCard({
     required this.tile,
     required this.current,
+    required this.liveInactive,
     required this.imageBuilder,
     required this.onTap,
   });
@@ -667,12 +1099,12 @@ class _CurrentWallpaperCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-
-    // Per-target title so the two cards are instantly distinguishable when
-    // swiping between them.
     final label = current.target == WallpaperTarget.lock
         ? 'Lock screen wallpaper'
         : 'Home screen wallpaper';
+    final summary = liveInactive
+        ? '${current.configSummary} (paused/replaced)'
+        : current.configSummary;
 
     return Card(
       margin: EdgeInsets.zero,
@@ -711,7 +1143,7 @@ class _CurrentWallpaperCard extends StatelessWidget {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        current.configSummary,
+                        summary,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall,
@@ -722,8 +1154,6 @@ class _CurrentWallpaperCard extends StatelessWidget {
               ),
               SizedBox(
                 width: 120,
-                // Render the thumbnail on the applied background so the user
-                // sees what their wallpaper actually looks like.
                 child: ColoredBox(
                   color: Color(current.backgroundColor),
                   child: imageBuilder(tile),
@@ -737,10 +1167,6 @@ class _CurrentWallpaperCard extends StatelessWidget {
   }
 }
 
-
-/// Shown in the home/lock carousel when the corresponding target has no
-/// wallpaper set. Visually mirrors [_CurrentWallpaperCard] so the carousel
-/// feels consistent whether you're looking at a real or unconfigured slot.
 class _PlaceholderWallpaperCard extends StatelessWidget {
   final WallpaperTarget target;
   final bool hasTiles;
@@ -760,14 +1186,10 @@ class _PlaceholderWallpaperCard extends StatelessWidget {
     final label = isLock ? 'Lock screen wallpaper' : 'Home screen wallpaper';
     final targetIcon = isLock ? Icons.lock_outline : Icons.wallpaper_outlined;
 
-    // Two flavours of CTA, depending on whether the user can pick a tile
-    // straight away (tiles exist) or first needs to fetch some.
     final subtitle = hasTiles
         ? 'Select a tile below to preview'
         : 'Download tiles to get started';
 
-    // When there are no tiles, the preview block shows a cloud-download
-    // glyph and the whole card becomes the "open the store" button.
     final previewIcon = hasTiles ? targetIcon : Icons.cloud_download_outlined;
 
     return Card(
@@ -841,7 +1263,6 @@ class _PlaceholderWallpaperCard extends StatelessWidget {
     );
   }
 }
-
 
 class _EmptyView extends StatelessWidget {
   final VoidCallback onBrowse;
@@ -932,7 +1353,6 @@ class _SkeletonGrid extends StatelessWidget {
           crossAxisCount: 3,
           mainAxisSpacing: 8,
           crossAxisSpacing: 8,
-          // Square, matching the real grid.
           childAspectRatio: 1.0,
         ),
         itemCount: 12,

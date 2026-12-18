@@ -1,0 +1,3 @@
+-keep class com.abelgeorgeantony.floorpaper.MainActivity { *; }
+-keep class com.abelgeorgeantony.floorpaper.FloorpaperLiveWallpaperService { *; }
+-keep class com.abelgeorgeantony.floorpaper.FloorpaperLiveWallpaperService$* { *; }

@@ -1,39 +1,42 @@
-import os
+#!/usr/bin/env python3
 import json
+from pathlib import Path
+
 from PIL import Image
 
-TILE_DIR = '../assets/tiles'
-OUTPUT = '../assets/tiles.json'
+ROOT = Path(__file__).resolve().parent.parent
+TILE_DIR = ROOT / "assets" / "tiles"
+OUTPUT = ROOT / "assets" / "tiles.json"
+VALID_EXTENSIONS = {".webp", ".png", ".jpg", ".jpeg", ".gif"}
 
-# Ensure the directory exists
-os.makedirs(TILE_DIR, exist_ok=True)
 
-tiles = []
+def main() -> None:
+    TILE_DIR.mkdir(parents=True, exist_ok=True)
+    tiles = []
 
-# Supported extensions
-valid_extensions = ('.webp', '.png', '.jpg', '.jpeg')
-
-for filename in sorted(os.listdir(TILE_DIR)):
-    if filename.lower().endswith(valid_extensions):
-        filepath = os.path.join(TILE_DIR, filename)
-        
-        # Read dimensions using Pillow
+    for filepath in sorted(TILE_DIR.iterdir()):
+        if not filepath.is_file() or filepath.suffix.lower() not in VALID_EXTENSIONS:
+            continue
         with Image.open(filepath) as img:
             width, height = img.size
-            
-        tile_id = os.path.splitext(filename)[0]
-        
-        tiles.append({
+            frame_count = getattr(img, "n_frames", 1)
+
+        tile_id = filepath.stem
+        entry = {
             "id": tile_id,
-            # Replace underscores with spaces and title-case for the name
-            "name": tile_id.replace('_', ' ').title(), 
-            "asset": f"assets/tiles/{filename}",
+            "name": tile_id.replace("_", " ").title(),
+            "asset": f"assets/tiles/{filepath.name}",
             "width": width,
-            "height": height
-        })
+            "height": height,
+        }
+        if frame_count > 1:
+            entry["animated"] = True
+            entry["frameCount"] = frame_count
+        tiles.append(entry)
 
-# Write to JSON
-with open(OUTPUT, 'w') as f:
-    json.dump(tiles, f, indent=2)
+    OUTPUT.write_text(json.dumps(tiles, indent=2) + "\n")
+    print(f"Successfully generated {OUTPUT} with {len(tiles)} tiles.")
 
-print(f"Successfully generated {OUTPUT} with {len(tiles)} tiles.")
+
+if __name__ == "__main__":
+    main()

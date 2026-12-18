@@ -19,19 +19,13 @@ class AppConfig {
   /// Timeout for the initial catalogue request.
   static const Duration catalogTimeout = Duration(seconds: 20);
 
-  /// Timeout for downloading a tile or pack.
+  /// Timeout for establishing a download response (headers).
   static const Duration downloadTimeout = Duration(seconds: 30);
 
-  /// Debounce between preview render requests while the user drags.
-  static const Duration previewDebounce = Duration(milliseconds: 150);
-
-  /// Longer debounce used when the pattern is dense (many columns).
-  static const Duration previewDebounceHeavy = Duration(milliseconds: 220);
-
-  /// Threshold above which we switch to the heavier debounce.
-  static const int heavyColumnsThreshold = 24;
+  /// Idle timeout between incoming chunks while streaming a download.
+  static const Duration streamIdleTimeout = Duration(seconds: 25);
 
   /// Maximum wallpaper side length before downscaling. Prevents OOM
-  /// on phones when the user requests 8 home-screen pages.
+  /// on phones when rendering very high-DPI screens.
   static const int maxWallpaperSide = 4096;
 }

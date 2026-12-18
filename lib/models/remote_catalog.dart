@@ -62,6 +62,8 @@ class RemoteTile {
   final int height;
   final int sizeBytes;
   final String sha256;
+  final bool animated;
+  final int frameCount;
 
   const RemoteTile({
     required this.id,
@@ -73,19 +75,27 @@ class RemoteTile {
     required this.height,
     required this.sizeBytes,
     required this.sha256,
+    this.animated = false,
+    this.frameCount = 1,
   });
 
-  factory RemoteTile.fromJson(Map<String, dynamic> json) => RemoteTile(
-        id: json['id'] as String,
-        name: json['name'] as String,
-        category: json['category'] as String,
-        file: json['file'] as String,
-        thumbnail: json['thumbnail'] as String? ?? '',
-        width: json['width'] as int,
-        height: json['height'] as int,
-        sizeBytes: json['sizeBytes'] as int? ?? 0,
-        sha256: json['sha256'] as String? ?? '',
-      );
+  factory RemoteTile.fromJson(Map<String, dynamic> json) {
+    final frames = (json['frameCount'] as num?)?.toInt() ?? 1;
+    final isAnimated = (json['animated'] as bool?) ?? (frames > 1);
+    return RemoteTile(
+      id: json['id'] as String,
+      name: json['name'] as String,
+      category: json['category'] as String,
+      file: json['file'] as String,
+      thumbnail: json['thumbnail'] as String? ?? '',
+      width: json['width'] as int,
+      height: json['height'] as int,
+      sizeBytes: json['sizeBytes'] as int? ?? 0,
+      sha256: json['sha256'] as String? ?? '',
+      animated: isAnimated,
+      frameCount: frames,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -97,6 +107,8 @@ class RemoteTile {
         'height': height,
         'sizeBytes': sizeBytes,
         'sha256': sha256,
+        if (animated) 'animated': true,
+        if (frameCount > 1) 'frameCount': frameCount,
       };
 }
 

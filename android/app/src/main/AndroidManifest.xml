@@ -4,6 +4,10 @@
     <uses-permission android:name="android.permission.SET_WALLPAPER_HINTS" />
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <uses-feature
+        android:name="android.software.live_wallpaper"
+        android:required="false" />
+
     <application
         android:label="Floorpaper"
         android:name="${applicationName}"
@@ -27,6 +31,36 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Dedicated alias used by Android's Live Wallpaper picker Settings button
+             so MainActivity can jump directly to editing the active live wallpaper. -->
+        <activity-alias
+            android:name=".LiveWallpaperSettingsActivity"
+            android:exported="true"
+            android:targetActivity=".MainActivity" />
+
+        <service
+            android:name=".FloorpaperLiveWallpaperService"
+            android:exported="true"
+            android:label="Floorpaper Live"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/floorpaper_live_wallpaper" />
+        </service>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <meta-data
             android:name="flutterEmbedding"
