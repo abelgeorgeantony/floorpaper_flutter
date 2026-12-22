@@ -69,6 +69,8 @@ Float64List buildTilingMatrix({
   ui.Size? contentSize,
   double extraOffsetX = 0.0,
   double extraOffsetY = 0.0,
+  double pixelShiftX = 0.0,
+  double pixelShiftY = 0.0,
 }) {
   final tileSize = computeTileSize(
     sourceSize: sourceSize,
@@ -86,8 +88,8 @@ Float64List buildTilingMatrix({
       ? tileSize.height / 2.0
       : tileSize.height;
 
-  final tx = -(config.offsetX + extraOffsetX) * cellW;
-  final ty = -(config.offsetY + extraOffsetY) * cellH;
+  final tx = -(config.offsetX + extraOffsetX) * cellW + pixelShiftX;
+  final ty = -(config.offsetY + extraOffsetY) * cellH + pixelShiftY;
 
   return Float64List.fromList([
     tileSize.width / sourceSize.width,

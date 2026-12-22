@@ -20,6 +20,7 @@ import android.util.DisplayMetrics
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileInputStream
@@ -29,8 +30,12 @@ import java.util.concurrent.Executors
 class MainActivity : FlutterActivity() {
 
     private val channelName = "floorpaper/wallpaper"
+    private val tiltChannelName = "floorpaper/tilt_motion"
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var tiltEventSink: EventChannel.EventSink? = null
+    private var previewTiltTracker: TiltMotionTracker? = null
 
     private var pendingLivePickerResult: MethodChannel.Result? = null
     private var pendingPickImageResult: MethodChannel.Result? = null
@@ -64,7 +69,22 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onPause() {
+        previewTiltTracker?.stop()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (tiltEventSink != null) {
+            previewTiltTracker?.start()
+        }
+    }
+
     override fun onDestroy() {
+        previewTiltTracker?.stop()
+        previewTiltTracker = null
+        tiltEventSink = null
         pendingLivePickerResult?.success(false)
         pendingLivePickerResult = null
         pendingPickImageResult?.success(null)
@@ -276,6 +296,25 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
+        EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            tiltChannelName,
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                tiltEventSink = events
+                previewTiltTracker?.stop()
+                previewTiltTracker = TiltMotionTracker(applicationContext) { x, y ->
+                    tiltEventSink?.success(doubleArrayOf(x.toDouble(), y.toDouble()))
+                }.also { it.start() }
+            }
+
+            override fun onCancel(arguments: Any?) {
+                previewTiltTracker?.stop()
+                previewTiltTracker = null
+                tiltEventSink = null
+            }
+        })
+
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             channelName
@@ -331,7 +370,7 @@ class MainActivity : FlutterActivity() {
                     val tintColor = call.argument<Number>("tintColor")?.toLong()?.toInt()
                     val driftSpeed = call.argument<Number>("driftSpeed")?.toFloat() ?: 0f
                     val driftAngle = call.argument<Int>("driftAngle") ?: 0
-                    val parallaxEnabled = call.argument<Boolean>("parallaxEnabled") ?: false
+                    val tiltMotionEnabled = call.argument<Boolean>("tiltMotionEnabled") ?: false
                     val stageForPicker = call.argument<Boolean>("stageForPicker") ?: false
 
                     executor.execute {
@@ -361,7 +400,7 @@ class MainActivity : FlutterActivity() {
                                     tintColor = tintColor,
                                     driftSpeed = driftSpeed,
                                     driftAngle = driftAngle,
-                                    parallaxEnabled = parallaxEnabled,
+                                    tiltMotionEnabled = tiltMotionEnabled,
                                 ),
                             )
                             val active = isLiveWallpaperActive()

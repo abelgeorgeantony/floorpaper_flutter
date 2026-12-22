@@ -14,6 +14,22 @@ class PickedDeviceImage {
 class WallpaperService {
   static const MethodChannel _channel =
       MethodChannel('floorpaper/wallpaper');
+  static const EventChannel _tiltChannel =
+      EventChannel('floorpaper/tilt_motion');
+
+  /// Streams normalized phone-tilt motion offsets `(-1.0 .. +1.0)` from the
+  /// native [TiltMotionTracker] so the Preview screen mirrors the live
+  /// wallpaper's exact tilt physics.
+  Stream<({double x, double y})> tiltMotionStream() {
+    return _tiltChannel.receiveBroadcastStream().map((event) {
+      if (event is List && event.length >= 2) {
+        final x = (event[0] as num).toDouble();
+        final y = (event[1] as num).toDouble();
+        return (x: x, y: y);
+      }
+      return (x: 0.0, y: 0.0);
+    });
+  }
 
   Future<ScreenInfo> getScreenInfo() async {
     final result = await _channel.invokeMethod<Map<Object?, Object?>>(
@@ -76,7 +92,7 @@ class WallpaperService {
     int? tintColor,
     double driftSpeed = 0.0,
     int driftAngle = 0,
-    bool parallaxEnabled = false,
+    bool tiltMotionEnabled = false,
     bool stageForPicker = false,
   }) async {
     final active = await _channel.invokeMethod<bool>('setLiveWallpaperConfig', {
@@ -92,7 +108,7 @@ class WallpaperService {
       'tintColor': tintColor,
       'driftSpeed': driftSpeed,
       'driftAngle': driftAngle,
-      'parallaxEnabled': parallaxEnabled,
+      'tiltMotionEnabled': tiltMotionEnabled,
       'stageForPicker': stageForPicker,
     });
     return active ?? false;

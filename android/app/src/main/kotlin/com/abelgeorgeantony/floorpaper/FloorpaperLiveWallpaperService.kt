@@ -37,8 +37,9 @@ import kotlin.math.sin
  *
  * Mirrors the exact tiling, alignment, background-color, crisp-pixel, pattern
  * mode (grid/brick/halfDrop/mirror), foreground tint, and discrete rotation
- * semantics of Flutter's `tiler.dart`, plus launcher parallax and Battery Saver
- * auto-pause, without keeping a Dart/Flutter engine alive in the background.
+ * semantics of Flutter's `tiler.dart`, plus tilt motion, launcher scroll shift,
+ * and Battery Saver auto-pause, without keeping a Dart/Flutter engine alive in
+ * the background.
  */
 class FloorpaperLiveWallpaperService : WallpaperService() {
 
@@ -91,6 +92,24 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
         // Launcher horizontal scroll offset (0.0 .. 1.0, center = 0.5).
         private var launcherXOffset = 0.5f
 
+        // Phone-tilt motion offset (-1.0 .. +1.0) from TiltMotionTracker.
+        private var tiltX = 0f
+        private var tiltY = 0f
+        private var tiltDrawPending = false
+
+        private val tiltDrawRunnable = Runnable {
+            tiltDrawPending = false
+            if (visible && surfaceReady) {
+                drawCurrentFrameOnce()
+            }
+        }
+
+        private val tiltTracker = TiltMotionTracker(applicationContext) { x, y ->
+            tiltX = x
+            tiltY = y
+            requestTiltRedraw()
+        }
+
         // Smooth continuous drift state (in fractional tile units).
         private var driftOffsetX = 0f
         private var driftOffsetY = 0f
@@ -111,6 +130,7 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
                 val next = pm?.isPowerSaveMode == true
                 if (next != powerSaveMode) {
                     powerSaveMode = next
+                    syncTiltSensor()
                     if (powerSaveMode) {
                         stopLoop()
                         drawCurrentFrameOnce()
@@ -123,6 +143,7 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
 
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
+            setOffsetNotificationsEnabled(true)
             val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
             powerSaveMode = pm?.isPowerSaveMode == true
             val filter = IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
@@ -142,6 +163,7 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
         override fun onSurfaceCreated(holder: SurfaceHolder) {
             super.onSurfaceCreated(holder)
             surfaceReady = true
+            syncTiltSensor()
             if (visible) {
                 startLoop()
             } else {
@@ -159,6 +181,7 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
             surfaceWidth = width
             surfaceHeight = height
             surfaceReady = width > 0 && height > 0
+            syncTiltSensor()
             if (visible) {
                 startLoop()
             } else {
@@ -177,17 +200,7 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
             super.onOffsetsChanged(xOffset, yOffset, xOffsetStep, yOffsetStep, xPixelOffset, yPixelOffset)
             if (abs(xOffset - launcherXOffset) < 0.0005f) return
             launcherXOffset = xOffset
-            val cfg = config
-            if (visible && surfaceReady && cfg?.parallaxEnabled == true) {
-                // If no animation loop is actively ticking, draw the shifted frame right away.
-                val tile = loadedTile
-                val isTicking = !powerSaveMode && (
-                    (tile != null && tile.frames.size > 1) || (cfg.driftSpeed > 0.001f)
-                )
-                if (!isTicking) {
-                    drawCurrentFrameOnce()
-                }
-            }
+            requestTiltRedraw()
         }
 
         override fun onVisibilityChanged(visible: Boolean) {
@@ -200,6 +213,7 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
                 onConfigUpdated()
             } else {
                 stopLoop()
+                syncTiltSensor()
             }
         }
 
@@ -207,10 +221,14 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
             super.onSurfaceDestroyed(holder)
             surfaceReady = false
             stopLoop()
+            syncTiltSensor()
         }
 
         override fun onDestroy() {
             stopLoop()
+            tiltTracker.stop()
+            mainHandler.removeCallbacks(tiltDrawRunnable)
+            tiltDrawPending = false
             loadGeneration.incrementAndGet()
             try {
                 applicationContext.unregisterReceiver(powerSaveReceiver)
@@ -225,9 +243,34 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
             super.onDestroy()
         }
 
+        private fun syncTiltSensor() {
+            val shouldTrack = visible && surfaceReady && !powerSaveMode && config?.tiltMotionEnabled == true
+            if (shouldTrack) {
+                tiltTracker.start()
+            } else {
+                tiltTracker.stop()
+                tiltX = 0f
+                tiltY = 0f
+                mainHandler.removeCallbacks(tiltDrawRunnable)
+                tiltDrawPending = false
+            }
+        }
+
+        private fun requestTiltRedraw() {
+            val cfg = config ?: return
+            if (!visible || !surfaceReady || !cfg.tiltMotionEnabled) return
+            // Drift already redraws continuously at ~30 FPS.
+            if (!powerSaveMode && cfg.driftSpeed > 0.001f) return
+            if (!tiltDrawPending) {
+                tiltDrawPending = true
+                mainHandler.post(tiltDrawRunnable)
+            }
+        }
+
         private fun onConfigUpdated() {
             val latest = LiveWallpaperConfig.load(applicationContext)
             config = latest
+            syncTiltSensor()
             val current = loadedTile
             if (latest == null) {
                 stopLoop()
@@ -248,7 +291,7 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
             if (needsDecode) {
                 reloadTileIfNeeded()
             } else {
-                // Only layout/color/tint/crisp/speed/drift/parallax changed.
+                // Only layout/color/tint/crisp/speed/drift/tilt changed.
                 if (visible) {
                     startLoop()
                 } else {
@@ -399,10 +442,13 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
                         val cellH = if (cfg.patternMode == "brick") tileH / 2f else tileH
 
                         var tx = -(cfg.offsetX + driftOffsetX) * cellW
-                        val ty = -(cfg.offsetY + driftOffsetY) * cellH
+                        var ty = -(cfg.offsetY + driftOffsetY) * cellH
 
-                        if (cfg.parallaxEnabled) {
-                            tx -= (launcherXOffset - 0.5f) * canvasW * 0.35f
+                        if (cfg.tiltMotionEnabled) {
+                            tx -= (launcherXOffset - 0.5f) * canvasW * LAUNCHER_SCROLL_FACTOR
+                            val maxTiltShift = canvasW * TILT_MOTION_FACTOR
+                            tx += tiltX * maxTiltShift
+                            ty += tiltY * maxTiltShift
                         }
 
                         shaderMatrix.reset()
@@ -614,5 +660,11 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
 
         /** Smooth ~30 FPS tick interval when continuous drift is active. */
         private const val DRIFT_TICK_MS = 33L
+
+        /** Max horizontal shift from multi-page launcher swipe (fraction of screen width). */
+        private const val LAUNCHER_SCROLL_FACTOR = 0.35f
+
+        /** Max X/Y shift from phone tilt (fraction of screen width). */
+        private const val TILT_MOTION_FACTOR = 0.08f
     }
 }

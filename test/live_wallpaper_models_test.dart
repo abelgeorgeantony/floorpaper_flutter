@@ -106,7 +106,7 @@ void main() {
         tintColor: 0xFFFF00AA,
         driftSpeed: 0.35,
         driftAngle: 135,
-        parallaxEnabled: true,
+        tiltMotionEnabled: true,
       );
 
       final roundTripped = CurrentWallpaper.fromJson(original.toJson());
@@ -117,7 +117,7 @@ void main() {
       expect(roundTripped.tintColor, 0xFFFF00AA);
       expect(roundTripped.driftSpeed, closeTo(0.35, 0.001));
       expect(roundTripped.driftAngle, 135);
-      expect(roundTripped.parallaxEnabled, isTrue);
+      expect(roundTripped.tiltMotionEnabled, isTrue);
       expect(roundTripped.configSummary, 'Live Drift · Columns: 6 · Brick · 1.5×');
     });
 
@@ -137,7 +137,7 @@ void main() {
       expect(legacy.patternMode, TilePatternMode.grid);
       expect(legacy.tintColor, isNull);
       expect(legacy.driftSpeed, 0.0);
-      expect(legacy.parallaxEnabled, isFalse);
+      expect(legacy.tiltMotionEnabled, isFalse);
       expect(legacy.configSummary, 'Columns: 8');
     });
   });

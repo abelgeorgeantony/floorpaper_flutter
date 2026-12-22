@@ -596,7 +596,7 @@ class _TileGridScreenState extends State<TileGridScreen>
               current.tintColor != null ? Color(current.tintColor!) : null,
           initialDriftSpeed: current.driftSpeed,
           initialDriftAngle: current.driftAngle,
-          initialParallaxEnabled: current.parallaxEnabled,
+          initialTiltMotionEnabled: current.tiltMotionEnabled,
           initialIsLive: current.isLive,
           editingTarget: current.target,
         ),

@@ -48,8 +48,8 @@ class CurrentWallpaper {
   /// Drift direction angle in degrees (0..359) when [driftSpeed] > 0.
   final int driftAngle;
 
-  /// Whether launcher home-screen horizontal parallax is enabled for live mode.
-  final bool parallaxEnabled;
+  /// Whether phone-tilt motion (plus home-screen swipe shift) is enabled for live mode.
+  final bool tiltMotionEnabled;
 
   const CurrentWallpaper({
     required this.tileId,
@@ -69,7 +69,7 @@ class CurrentWallpaper {
     this.tintColor,
     this.driftSpeed = 0.0,
     this.driftAngle = 0,
-    this.parallaxEnabled = false,
+    this.tiltMotionEnabled = false,
   });
 
   String get configSummary {
@@ -119,7 +119,7 @@ class CurrentWallpaper {
       if (tintColor != null) 'tintColor': tintColor,
       if (driftSpeed > 0.001) 'driftSpeed': driftSpeed,
       if (driftSpeed > 0.001) 'driftAngle': driftAngle,
-      if (parallaxEnabled) 'parallaxEnabled': true,
+      if (tiltMotionEnabled) 'tiltMotionEnabled': true,
     };
   }
 
@@ -149,7 +149,7 @@ class CurrentWallpaper {
       tintColor: (json['tintColor'] as num?)?.toInt(),
       driftSpeed: (json['driftSpeed'] as num?)?.toDouble() ?? 0.0,
       driftAngle: (json['driftAngle'] as num?)?.toInt() ?? 0,
-      parallaxEnabled: json['parallaxEnabled'] as bool? ?? false,
+      tiltMotionEnabled: json['tiltMotionEnabled'] as bool? ?? false,
     );
   }
 }

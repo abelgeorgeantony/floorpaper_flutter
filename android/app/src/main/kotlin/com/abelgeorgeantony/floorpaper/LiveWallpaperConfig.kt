@@ -20,7 +20,7 @@ data class LiveWallpaperConfig(
     val tintColor: Int? = null,
     val driftSpeed: Float = 0f,
     val driftAngle: Int = 0,
-    val parallaxEnabled: Boolean = false,
+    val tiltMotionEnabled: Boolean = false,
     val version: Long = 0L,
 ) {
     companion object {
@@ -38,7 +38,7 @@ data class LiveWallpaperConfig(
         private const val KEY_TINT_COLOR = "tint_color"
         private const val KEY_DRIFT_SPEED = "drift_speed"
         private const val KEY_DRIFT_ANGLE = "drift_angle"
-        private const val KEY_PARALLAX = "parallax_enabled"
+        private const val KEY_TILT_MOTION = "tilt_motion_enabled"
         const val KEY_VERSION = "version"
 
         fun prefs(context: Context): SharedPreferences =
@@ -62,7 +62,7 @@ data class LiveWallpaperConfig(
                 tintColor = if (hasTint) p.getInt(KEY_TINT_COLOR, 0xFFFFFFFF.toInt()) else null,
                 driftSpeed = p.getFloat(KEY_DRIFT_SPEED, 0f).coerceIn(0f, 1.5f),
                 driftAngle = ((p.getInt(KEY_DRIFT_ANGLE, 0) % 360) + 360) % 360,
-                parallaxEnabled = p.getBoolean(KEY_PARALLAX, false),
+                tiltMotionEnabled = p.getBoolean(KEY_TILT_MOTION, false),
                 version = p.getLong(KEY_VERSION, 0L),
             )
         }
@@ -83,7 +83,7 @@ data class LiveWallpaperConfig(
                 .putBoolean(KEY_HAS_TINT, config.tintColor != null)
                 .putFloat(KEY_DRIFT_SPEED, config.driftSpeed.coerceIn(0f, 1.5f))
                 .putInt(KEY_DRIFT_ANGLE, ((config.driftAngle % 360) + 360) % 360)
-                .putBoolean(KEY_PARALLAX, config.parallaxEnabled)
+                .putBoolean(KEY_TILT_MOTION, config.tiltMotionEnabled)
                 .putLong(KEY_VERSION, nextVersion)
             if (config.tintColor != null) {
                 editor.putInt(KEY_TINT_COLOR, config.tintColor)
