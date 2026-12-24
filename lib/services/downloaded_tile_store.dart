@@ -10,7 +10,13 @@ import '../models/tile.dart';
 /// Files live in `<app support>/remote_tiles/files/` and are listed in
 /// `<app support>/remote_tiles/downloaded_manifest.json`.
 class DownloadedTileStore {
+  DownloadedTileStore({Future<Directory> Function()? supportDirProvider})
+      : _supportDirProvider =
+            supportDirProvider ?? getApplicationSupportDirectory;
+
   static const String _manifestName = 'downloaded_manifest.json';
+
+  final Future<Directory> Function() _supportDirProvider;
 
   // Every read-modify-write of the manifest goes through this one queue, so
   // two downloads finishing at the same time can't overwrite each other.
@@ -23,7 +29,7 @@ class DownloadedTileStore {
   }
 
   Future<Directory> _filesDir() async {
-    final support = await getApplicationSupportDirectory();
+    final support = await _supportDirProvider();
     final dir = Directory('${support.path}/remote_tiles/files');
     if (!await dir.exists()) await dir.create(recursive: true);
     return dir;
@@ -32,7 +38,7 @@ class DownloadedTileStore {
   Future<String> filesDirPath() async => (await _filesDir()).path;
 
   Future<File> _manifestFile() async {
-    final support = await getApplicationSupportDirectory();
+    final support = await _supportDirProvider();
     return File('${support.path}/remote_tiles/$_manifestName');
   }
 
@@ -72,10 +78,10 @@ class DownloadedTileStore {
       path: '$filesPath/$fileName',
       width: entry['width'] as int? ?? 0,
       height: entry['height'] as int? ?? 0,
-      source: TileSource.downloaded,
       category: entry['category'] as String?,
       animated: isAnimated,
       frameCount: frameCount,
+      downloadedAt: DateTime.tryParse(entry['downloadedAt'] as String? ?? ''),
     );
   }
 
@@ -229,6 +235,27 @@ class DownloadedTileStore {
       entries.add(entry);
       await _writeManifest(entries);
       return _tileFromEntry(entry, filesDir.path);
+    });
+  }
+
+  /// Updates the display name of a downloaded or custom tile in the manifest.
+  Future<bool> renameTile(String id, String newName) {
+    final trimmed = newName.trim();
+    if (trimmed.isEmpty) return Future.value(false);
+    return _exclusive(() async {
+      final entries = await _readManifest();
+      var updated = false;
+      for (final entry in entries) {
+        if (entry['id'] == id) {
+          entry['name'] = trimmed;
+          updated = true;
+          break;
+        }
+      }
+      if (updated) {
+        await _writeManifest(entries);
+      }
+      return updated;
     });
   }
 

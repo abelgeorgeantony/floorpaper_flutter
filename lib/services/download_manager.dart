@@ -208,6 +208,12 @@ class DownloadManager extends ChangeNotifier {
     _notify();
   }
 
+  Future<bool> renameTile(String id, String newName) async {
+    final ok = await _repository.store.renameTile(id, newName);
+    if (ok) bumpLibraryVersion();
+    return ok;
+  }
+
   Future<void> deleteTile(String id) => deleteTiles([id]);
 
   Future<void> deleteTiles(Iterable<String> ids) async {

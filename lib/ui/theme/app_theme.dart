@@ -41,9 +41,12 @@ class AppTheme {
   static BorderSide inactiveBorder(ColorScheme scheme) =>
       BorderSide(color: scheme.outlineVariant, width: 1);
 
+  /// Kiln Vermilion brand seed matching the Tsugite launcher icon.
+  static const Color brandSeedColor = Color(0xFFD94322);
+
   static ThemeData build(Brightness brightness) {
     final scheme = ColorScheme.fromSeed(
-      seedColor: const Color(0xFF5B6ABF),
+      seedColor: brandSeedColor,
       brightness: brightness,
     );
 

@@ -190,7 +190,7 @@ class RemoteTileRepository {
 
         if (response.statusCode != 200) {
           throw RemoteTileException(
-              'Could not fetch the tile catalogue (HTTP ${response.statusCode}).');
+              'Could not fetch the tile catalog (HTTP ${response.statusCode}).');
         }
 
         final raw = utf8.decode(response.bodyBytes);
@@ -198,16 +198,16 @@ class RemoteTileRepository {
 
         if (catalog.schemaVersion > RemoteCatalog.supportedSchema) {
           throw const RemoteTileException(
-              'This catalogue needs a newer version of the app.');
+              'This catalog needs a newer version of the app.');
         }
         return catalog;
       } on RemoteTileException {
         rethrow;
       } on FormatException {
-        throw const RemoteTileException('The tile catalogue is not valid JSON.');
+        throw const RemoteTileException('The tile catalog is not valid JSON.');
       } on TypeError {
         throw const RemoteTileException(
-            'The tile catalogue has an unexpected format.');
+            'The tile catalog has an unexpected format.');
       } catch (e) {
         lastError = e;
         if (attempt < maxAttempts) {
@@ -217,7 +217,7 @@ class RemoteTileRepository {
     }
 
     throw RemoteTileException(
-      'Could not reach the tile catalogue. Check your connection. ($lastError)',
+      'Could not reach the tile catalog. Check your connection. ($lastError)',
     );
   }
 

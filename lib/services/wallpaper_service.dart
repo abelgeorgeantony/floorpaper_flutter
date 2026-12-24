@@ -12,11 +12,37 @@ class PickedDeviceImage {
   const PickedDeviceImage({required this.path, required this.displayName});
 }
 
+class LiveWallpaperState {
+  final bool active;
+  final bool coversLock;
+  final String? tilePath;
+
+  const LiveWallpaperState({
+    required this.active,
+    required this.coversLock,
+    this.tilePath,
+  });
+}
+
 class WallpaperService {
   static const MethodChannel _channel =
       MethodChannel('floorpaper/wallpaper');
   static const EventChannel _tiltChannel =
       EventChannel('floorpaper/tilt_motion');
+
+  /// Registers a callback invoked when Android delivers an `ACTION_SEND` image
+  /// intent while the app is already running.
+  void setSharedImagesHandler(VoidCallback? onReady) {
+    if (onReady == null) {
+      _channel.setMethodCallHandler(null);
+      return;
+    }
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'onSharedImagesReady') {
+        onReady();
+      }
+    });
+  }
 
   /// Streams normalized phone-tilt motion offsets `(-1.0 .. +1.0)` from the
   /// native [TiltMotionTracker] so the Preview screen mirrors the live
@@ -72,6 +98,26 @@ class WallpaperService {
   Future<bool> isLiveWallpaperActive() async {
     final active = await _channel.invokeMethod<bool>('isLiveWallpaperActive');
     return active ?? false;
+  }
+
+  /// Returns live wallpaper active status, whether it also covers the lock
+  /// screen, and the protected live tile file path on disk.
+  Future<LiveWallpaperState> getLiveWallpaperState() async {
+    try {
+      final map = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'getLiveWallpaperState',
+      );
+      if (map == null) {
+        return const LiveWallpaperState(active: false, coversLock: false);
+      }
+      return LiveWallpaperState(
+        active: map['active'] as bool? ?? false,
+        coversLock: map['coversLock'] as bool? ?? false,
+        tilePath: map['tilePath'] as String?,
+      );
+    } catch (_) {
+      return const LiveWallpaperState(active: false, coversLock: false);
+    }
   }
 
   /// Persists the live wallpaper configuration for the native service.
@@ -132,8 +178,16 @@ class WallpaperService {
     return applied ?? false;
   }
 
-  /// Opens Android's document picker (`ACTION_OPEN_DOCUMENT`) for images/GIFs
-  /// and copies the selected file into a temporary readable path.
+  /// Opens Android's document picker (`ACTION_OPEN_DOCUMENT`) for one or more
+  /// images/GIFs and copies the selected files into temporary readable paths.
+  Future<List<PickedDeviceImage>> pickImagesFromDevice() async {
+    final result = await _channel.invokeMethod<List<Object?>>(
+      'pickImagesFromDevice',
+    );
+    return _parsePickedList(result);
+  }
+
+  /// Single-image picker retained for compatibility.
   Future<PickedDeviceImage?> pickImageFromDevice() async {
     final result = await _channel.invokeMethod<Map<Object?, Object?>>(
       'pickImageFromDevice',
@@ -145,7 +199,45 @@ class WallpaperService {
     return PickedDeviceImage(path: path, displayName: name);
   }
 
-  /// Saves a rendered wallpaper PNG to `Pictures/Floorpaper` via MediaStore.
+  /// Consumes any image(s) shared to Floorpaper via Android `ACTION_SEND`.
+  Future<List<PickedDeviceImage>> consumeSharedImages() async {
+    try {
+      final result = await _channel.invokeMethod<List<Object?>>(
+        'consumeSharedImages',
+      );
+      return _parsePickedList(result);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  List<PickedDeviceImage> _parsePickedList(List<Object?>? raw) {
+    if (raw == null || raw.isEmpty) return const [];
+    final items = <PickedDeviceImage>[];
+    for (final entry in raw) {
+      if (entry is Map<Object?, Object?>) {
+        final path = entry['path'] as String?;
+        if (path != null && path.isNotEmpty) {
+          final name = entry['displayName'] as String? ?? 'Custom Tile';
+          items.add(PickedDeviceImage(path: path, displayName: name));
+        }
+      }
+    }
+    return items;
+  }
+
+  /// Opens an `http` or `https` URL in the user's browser via `ACTION_VIEW`.
+  Future<bool> openUrl(String url) async {
+    try {
+      final opened = await _channel.invokeMethod<bool>('openUrl', {'url': url});
+      return opened ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Saves a rendered wallpaper PNG to `Pictures/Floorpaper` via MediaStore
+  /// (or external Pictures directory with runtime permission on API 24–28).
   Future<String?> saveImageToGallery({
     required String filePath,
     required String displayName,

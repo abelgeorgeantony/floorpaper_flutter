@@ -270,5 +270,31 @@ void main() {
       expect(legacy.frozenFrameIndex, isNull);
       expect(legacy.configSummary, 'Columns: 8');
     });
+
+    test('round-trips snapshot metadata and copyWith target', () {
+      final original = CurrentWallpaper(
+        tileId: 'custom__sunset',
+        columns: 4,
+        pages: 1,
+        mode: WallpaperMode.singlePage,
+        target: WallpaperTarget.home,
+        appliedAt: DateTime.utc(2026, 12, 24, 16, 0),
+        isLive: true,
+        tileName: 'Sunset Loop',
+        tileSnapshotPath: '/data/snapshots/home_snapshot.gif',
+        tileAnimated: true,
+        tileFrameCount: 30,
+      );
+
+      final roundTripped = CurrentWallpaper.fromJson(original.toJson());
+      expect(roundTripped.tileName, 'Sunset Loop');
+      expect(roundTripped.tileSnapshotPath, '/data/snapshots/home_snapshot.gif');
+      expect(roundTripped.tileAnimated, isTrue);
+      expect(roundTripped.tileFrameCount, 30);
+
+      final lockCopy = roundTripped.copyWith(target: WallpaperTarget.lock);
+      expect(lockCopy.target, WallpaperTarget.lock);
+      expect(lockCopy.tileName, 'Sunset Loop');
+    });
   });
 }

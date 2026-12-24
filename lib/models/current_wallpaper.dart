@@ -103,6 +103,13 @@ class CurrentWallpaper {
   /// export/apply and the Android live wallpaper engine. `null` = play normally.
   final int? frozenFrameIndex;
 
+  /// Snapshot metadata kept alongside the saved wallpaper record so the Home/Lock
+  /// carousel card stays accurate even if the original tile is later deleted or hidden.
+  final String? tileName;
+  final String? tileSnapshotPath;
+  final bool tileAnimated;
+  final int tileFrameCount;
+
   const CurrentWallpaper({
     required this.tileId,
     required this.columns,
@@ -125,7 +132,44 @@ class CurrentWallpaper {
     this.driftAngle = 0,
     this.swipeShiftEnabled = false,
     this.frozenFrameIndex,
+    this.tileName,
+    this.tileSnapshotPath,
+    this.tileAnimated = false,
+    this.tileFrameCount = 1,
   });
+
+  CurrentWallpaper copyWith({
+    WallpaperTarget? target,
+    String? tileName,
+    String? tileSnapshotPath,
+  }) =>
+      CurrentWallpaper(
+        tileId: tileId,
+        columns: columns,
+        pages: pages,
+        mode: mode,
+        target: target ?? this.target,
+        appliedAt: appliedAt,
+        backgroundColor: backgroundColor,
+        offsetX: offsetX,
+        offsetY: offsetY,
+        rotationDegrees: rotationDegrees,
+        isLive: isLive,
+        animationSpeed: animationSpeed,
+        crispPixels: crispPixels,
+        patternMode: patternMode,
+        tintColor: tintColor,
+        movementMode: movementMode,
+        tiltDepth: tiltDepth,
+        flowSpeed: flowSpeed,
+        driftAngle: driftAngle,
+        swipeShiftEnabled: swipeShiftEnabled,
+        frozenFrameIndex: frozenFrameIndex,
+        tileName: tileName ?? this.tileName,
+        tileSnapshotPath: tileSnapshotPath ?? this.tileSnapshotPath,
+        tileAnimated: tileAnimated,
+        tileFrameCount: tileFrameCount,
+      );
 
   String get configSummary {
     final parts = <String>[];
@@ -194,6 +238,11 @@ class CurrentWallpaper {
       if (isLive && swipeShiftEnabled) 'swipeShiftEnabled': true,
       if (frozenFrameIndex != null && frozenFrameIndex! >= 0)
         'frozenFrameIndex': frozenFrameIndex,
+      if (tileName != null && tileName!.isNotEmpty) 'tileName': tileName,
+      if (tileSnapshotPath != null && tileSnapshotPath!.isNotEmpty)
+        'tileSnapshotPath': tileSnapshotPath,
+      if (tileAnimated) 'tileAnimated': true,
+      if (tileFrameCount > 1) 'tileFrameCount': tileFrameCount,
     };
   }
 
@@ -269,6 +318,10 @@ class CurrentWallpaper {
       driftAngle: normalizedAngle,
       swipeShiftEnabled: swipeShiftEnabled,
       frozenFrameIndex: frozenFrameIndex,
+      tileName: json['tileName'] as String?,
+      tileSnapshotPath: json['tileSnapshotPath'] as String?,
+      tileAnimated: json['tileAnimated'] as bool? ?? false,
+      tileFrameCount: (json['tileFrameCount'] as num?)?.toInt() ?? 1,
     );
   }
 }

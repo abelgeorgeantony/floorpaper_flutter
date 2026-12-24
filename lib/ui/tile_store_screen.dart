@@ -15,6 +15,7 @@ class TileStoreScreen extends StatefulWidget {
 class _TileStoreScreenState extends State<TileStoreScreen> {
   final DownloadManager _manager = DownloadManager.instance;
   final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocus = FocusNode();
 
   late Future<RemoteCatalog> _catalogFuture = _loadCatalog();
   String? _selectedCategory;
@@ -33,6 +34,7 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
   void dispose() {
     _manager.removeListener(_onManagerChanged);
     _searchController.dispose();
+    _searchFocus.dispose();
     super.dispose();
   }
 
@@ -93,12 +95,24 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
   }
 
   void _refresh() {
+    _searchFocus.unfocus();
     _searchController.clear();
     setState(() {
       _selectedCategory = null;
       _query = '';
       _catalogFuture = _loadCatalog(forceRefresh: true);
     });
+  }
+
+  Future<void> _pullRefresh() async {
+    _searchFocus.unfocus();
+    final future = _loadCatalog(forceRefresh: true);
+    setState(() => _catalogFuture = future);
+    try {
+      await future;
+    } catch (_) {
+      // Handled by FutureBuilder error state.
+    }
   }
 
   void _toast(String message) {
@@ -116,6 +130,26 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
   }
 
   Future<void> _deleteTile(RemoteTile tile) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Remove ${tile.name}?'),
+        content: const Text(
+          'Delete this downloaded tile from your device? You can re-download it anytime.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
     await _manager.deleteTile(tile.id);
     if (mounted) _toast('Removed ${tile.name}.');
   }
@@ -148,6 +182,7 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
   }
 
   void _previewRemoteTile(RemoteCatalog catalog, RemoteTile tile) {
+    _searchFocus.unfocus();
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => TilePreviewScreen(
@@ -180,7 +215,7 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
         title: const Text('Download tiles'),
         actions: [
           IconButton(
-            tooltip: 'Refresh catalogue',
+            tooltip: 'Refresh catalog',
             icon: const Icon(Icons.refresh),
             onPressed: _refresh,
           ),
@@ -224,12 +259,18 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
     final tiles = _filterTiles(catalog);
     final category = selected == null ? null : catalog.categoryById(selected);
 
+    final bottomPadding = 16.0 + MediaQuery.viewPaddingOf(context).bottom;
+
     return Column(
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
           child: TextField(
             controller: _searchController,
+            focusNode: _searchFocus,
+            textInputAction: TextInputAction.search,
+            onTapOutside: (_) => _searchFocus.unfocus(),
+            onSubmitted: (_) => _searchFocus.unfocus(),
             decoration: InputDecoration(
               prefixIcon: const Icon(Icons.search),
               hintText: 'Search ${catalog.tiles.length} tiles',
@@ -240,6 +281,7 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
                       onPressed: () {
                         _searchController.clear();
                         setState(() => _query = '');
+                        _searchFocus.requestFocus();
                       },
                     )
                   : null,
@@ -259,8 +301,10 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
                   child: FilterChip(
                     label: Text('All (${catalog.tiles.length})'),
                     selected: selected == null,
-                    onSelected: (_) =>
-                        setState(() => _selectedCategory = null),
+                    onSelected: (_) {
+                      _searchFocus.unfocus();
+                      setState(() => _selectedCategory = null);
+                    },
                   ),
                 ),
                 for (final c in catalog.categories)
@@ -270,8 +314,10 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
                       // Uses precomputed c.count instead of scanning all tiles on rebuild.
                       label: Text('${c.name} (${c.count})'),
                       selected: selected == c.id,
-                      onSelected: (_) =>
-                          setState(() => _selectedCategory = c.id),
+                      onSelected: (_) {
+                        _searchFocus.unfocus();
+                        setState(() => _selectedCategory = c.id);
+                      },
                     ),
                   ),
               ],
@@ -279,28 +325,42 @@ class _TileStoreScreenState extends State<TileStoreScreen> {
           ),
         if (category != null) _packBar(catalog, category),
         Expanded(
-          child: tiles.isEmpty
-              ? Center(
-                  child: Text(
-                    _query.isNotEmpty
-                        ? 'No tiles match "${_query.trim()}".'
-                        : 'No tiles in this category.',
-                    textAlign: TextAlign.center,
+          child: RefreshIndicator(
+            onRefresh: _pullRefresh,
+            child: tiles.isEmpty
+                ? ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
+                    padding: EdgeInsets.fromLTRB(24, 48, 24, bottomPadding),
+                    children: [
+                      Center(
+                        child: Text(
+                          _query.isNotEmpty
+                              ? 'No tiles match "${_query.trim()}".'
+                              : 'No tiles in this category.',
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    ],
+                  )
+                : GridView.builder(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
+                    padding: EdgeInsets.fromLTRB(8, 8, 8, bottomPadding),
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 3,
+                      mainAxisSpacing: 8,
+                      crossAxisSpacing: 8,
+                      childAspectRatio: 0.62,
+                    ),
+                    itemCount: tiles.length,
+                    itemBuilder: (context, index) =>
+                        _tileCard(catalog, tiles[index]),
                   ),
-                )
-              : GridView.builder(
-                  padding: const EdgeInsets.all(8),
-                  gridDelegate:
-                      const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 3,
-                    mainAxisSpacing: 8,
-                    crossAxisSpacing: 8,
-                    childAspectRatio: 0.62,
-                  ),
-                  itemCount: tiles.length,
-                  itemBuilder: (context, index) =>
-                      _tileCard(catalog, tiles[index]),
-                ),
+          ),
         ),
       ],
     );

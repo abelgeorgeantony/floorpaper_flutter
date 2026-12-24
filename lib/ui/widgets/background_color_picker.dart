@@ -256,6 +256,7 @@ class _UnifiedColorPickerSheetState extends State<_UnifiedColorPickerSheet> {
         child: SafeArea(
           top: false,
           child: SingleChildScrollView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -675,6 +676,9 @@ class _UnifiedColorPickerSheetState extends State<_UnifiedColorPickerSheet> {
       child: TextField(
         controller: _hexController,
         textCapitalization: TextCapitalization.characters,
+        textInputAction: TextInputAction.done,
+        onTapOutside: (_) => FocusScope.of(context).unfocus(),
+        onSubmitted: (_) => FocusScope.of(context).unfocus(),
         style: TextStyle(
           fontSize: 13.5,
           fontWeight: FontWeight.w600,
@@ -718,6 +722,9 @@ class _UnifiedColorPickerSheetState extends State<_UnifiedColorPickerSheet> {
           child: TextField(
             controller: controller,
             keyboardType: TextInputType.number,
+            textInputAction: TextInputAction.done,
+            onTapOutside: (_) => FocusScope.of(context).unfocus(),
+            onSubmitted: (_) => FocusScope.of(context).unfocus(),
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 13,

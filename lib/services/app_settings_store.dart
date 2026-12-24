@@ -4,21 +4,37 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../models/tile_sort.dart';
+
 /// App-wide user preferences persisted to `<app support>/app_settings.json`.
 ///
-/// Stores the chosen [ThemeMode] (dark / light / system) and favorite tile IDs.
+/// Stores the chosen [ThemeMode], home grid [TileSort], favorite tile IDs,
+/// and recent color picker swatches.
 class AppSettings extends ChangeNotifier {
-  AppSettings._();
+  AppSettings._({Future<Directory> Function()? supportDirProvider})
+      : _supportDirProvider =
+            supportDirProvider ?? getApplicationSupportDirectory;
+
   static final AppSettings instance = AppSettings._();
+
+  @visibleForTesting
+  factory AppSettings.forTesting({
+    required Future<Directory> Function() supportDirProvider,
+  }) =>
+      AppSettings._(supportDirProvider: supportDirProvider);
 
   static const int maxRecentColors = 8;
 
+  final Future<Directory> Function() _supportDirProvider;
+
   ThemeMode _themeMode = ThemeMode.dark;
+  TileSort _tileSort = TileSort.recent;
   final Set<String> _favorites = <String>{};
   final List<int> _recentColors = <int>[];
   bool _loaded = false;
 
   ThemeMode get themeMode => _themeMode;
+  TileSort get tileSort => _tileSort;
   Set<String> get favorites => Set.unmodifiable(_favorites);
   List<Color> get recentColors =>
       List.unmodifiable(_recentColors.map(Color.new));
@@ -26,7 +42,7 @@ class AppSettings extends ChangeNotifier {
   bool isFavorite(String tileId) => _favorites.contains(tileId);
 
   Future<File> _file() async {
-    final support = await getApplicationSupportDirectory();
+    final support = await _supportDirProvider();
     return File('${support.path}/app_settings.json');
   }
 
@@ -43,6 +59,7 @@ class AppSettings extends ChangeNotifier {
         (m) => m.name == modeName,
         orElse: () => ThemeMode.dark,
       );
+      _tileSort = TileSort.fromName(decoded['tileSort'] as String?);
       final favs = decoded['favorites'];
       if (favs is List) {
         _favorites
@@ -53,7 +70,12 @@ class AppSettings extends ChangeNotifier {
       if (recents is List) {
         _recentColors
           ..clear()
-          ..addAll(recents.whereType<num>().map((n) => n.toInt()).take(maxRecentColors));
+          ..addAll(
+            recents
+                .whereType<num>()
+                .map((n) => n.toInt())
+                .take(maxRecentColors),
+          );
       }
       notifyListeners();
     } catch (_) {
@@ -64,6 +86,13 @@ class AppSettings extends ChangeNotifier {
   Future<void> setThemeMode(ThemeMode mode) async {
     if (_themeMode == mode) return;
     _themeMode = mode;
+    notifyListeners();
+    await _save();
+  }
+
+  Future<void> setTileSort(TileSort sort) async {
+    if (_tileSort == sort) return;
+    _tileSort = sort;
     notifyListeners();
     await _save();
   }
@@ -105,6 +134,7 @@ class AppSettings extends ChangeNotifier {
       await tmp.writeAsString(
         jsonEncode({
           'themeMode': _themeMode.name,
+          'tileSort': _tileSort.name,
           'favorites': _favorites.toList()..sort(),
           'recentColors': _recentColors,
         }),

@@ -1,5 +1,6 @@
 package com.abelgeorgeantony.floorpaper
 
+import android.app.WallpaperColors
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -9,6 +10,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
@@ -21,6 +23,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
 import android.view.SurfaceHolder
+import androidx.annotation.RequiresApi
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -297,6 +300,52 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
             }
         }
 
+        @RequiresApi(Build.VERSION_CODES.O_MR1)
+        override fun onComputeColors(): WallpaperColors? {
+            val cfg = config ?: return null
+            val bgColor = cfg.backgroundColor
+            val tile = loadedTile
+            if (tile == null || tile.frames.isEmpty()) {
+                return WallpaperColors(Color.valueOf(bgColor), null, null)
+            }
+            val idx = cfg.frozenFrameIndex?.coerceIn(0, tile.frames.lastIndex)
+                ?: (frameIndex % tile.frames.size)
+            val frame = tile.frames[idx]
+            if (frame.bitmap.isRecycled) {
+                return WallpaperColors(Color.valueOf(bgColor), null, null)
+            }
+
+            // Render a small 128x128 composite sample combining background,
+            // tile artwork, and optional foreground tint so Android's Material
+            // You palette accurately reflects the live wallpaper.
+            val sampleSize = 128
+            val sample = Bitmap.createBitmap(sampleSize, sampleSize, Bitmap.Config.ARGB_8888)
+            return try {
+                val c = Canvas(sample)
+                c.drawColor(bgColor)
+                val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                if (cfg.tintColor != null) {
+                    p.colorFilter = PorterDuffColorFilter(cfg.tintColor, PorterDuff.Mode.SRC_IN)
+                }
+                val dst = android.graphics.Rect(0, 0, sampleSize, sampleSize)
+                c.drawBitmap(frame.bitmap, null, dst, p)
+                WallpaperColors.fromBitmap(sample)
+            } catch (_: Exception) {
+                WallpaperColors(Color.valueOf(bgColor), null, null)
+            } finally {
+                sample.recycle()
+            }
+        }
+
+        private fun notifyMaterialYouColorsChanged() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                try {
+                    notifyColorsChanged()
+                } catch (_: Exception) {
+                }
+            }
+        }
+
         private fun onConfigUpdated() {
             val previousMode = config?.movementMode
             val latest = LiveWallpaperConfig.load(applicationContext)
@@ -309,6 +358,7 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
                 current?.recycle()
                 loadedTile = null
                 drawCurrentFrameOnce()
+                notifyMaterialYouColorsChanged()
                 return
             }
 
@@ -343,6 +393,7 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
                 } else {
                     drawCurrentFrameOnce()
                 }
+                notifyMaterialYouColorsChanged()
             }
         }
 
@@ -377,6 +428,7 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
                     } else {
                         drawCurrentFrameOnce()
                     }
+                    notifyMaterialYouColorsChanged()
                 }
             }
         }

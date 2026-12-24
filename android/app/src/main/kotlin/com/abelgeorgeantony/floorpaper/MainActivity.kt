@@ -1,13 +1,16 @@
 package com.abelgeorgeantony.floorpaper
 
+import android.Manifest
 import android.app.Activity
 import android.app.WallpaperManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.graphics.Rect
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -17,6 +20,8 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.DisplayMetrics
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -34,11 +39,14 @@ class MainActivity : FlutterActivity() {
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private var methodChannel: MethodChannel? = null
     private var tiltEventSink: EventChannel.EventSink? = null
     private var previewTiltTracker: TiltMotionTracker? = null
 
     private var pendingLivePickerResult: MethodChannel.Result? = null
     private var pendingPickImageResult: MethodChannel.Result? = null
+    private var pendingPickAllowsMultiple = false
+    private var pendingGallerySave: Triple<File, String, MethodChannel.Result>? = null
 
     // Snapshot used to roll back safely if the user cancels the live picker.
     private var wasLiveActiveBeforePicker = false
@@ -46,10 +54,12 @@ class MainActivity : FlutterActivity() {
     private var stagedPreviousBackupPath: String? = null
 
     private var pendingLaunchAction: String? = null
+    private val pendingSharedImages = mutableListOf<Map<String, String>>()
 
     private companion object {
         private const val REQ_LIVE_WALLPAPER = 4091
         private const val REQ_PICK_IMAGE = 4092
+        private const val REQ_STORAGE_PERMISSION = 4093
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,13 +69,60 @@ class MainActivity : FlutterActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         captureLaunchAction(intent)
     }
 
     private fun captureLaunchAction(intent: Intent?) {
-        val component = intent?.component?.className ?: ""
+        if (intent == null) return
+        val component = intent.component?.className ?: ""
         if (component.endsWith("LiveWallpaperSettingsActivity")) {
             pendingLaunchAction = "live_settings"
+        }
+
+        val action = intent.action
+        val type = intent.type ?: ""
+        if (type.startsWith("image/") &&
+            (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE)
+        ) {
+            val uris = mutableListOf<Uri>()
+            if (action == Intent.ACTION_SEND) {
+                val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (uri != null) uris.add(uri)
+            } else {
+                val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                if (list != null) uris.addAll(list)
+            }
+
+            if (uris.isNotEmpty()) {
+                // Copy immediately while temporary URI grant permissions are active.
+                val copied = mutableListOf<Map<String, String>>()
+                for (uri in uris) {
+                    try {
+                        copied.add(copyUriToTempFile(uri))
+                    } catch (_: Exception) {
+                        // Skip unreadable URI entries cleanly.
+                    }
+                }
+                if (copied.isNotEmpty()) {
+                    synchronized(pendingSharedImages) {
+                        pendingSharedImages.addAll(copied)
+                    }
+                    mainHandler.post {
+                        methodChannel?.invokeMethod("onSharedImagesReady", null)
+                    }
+                }
+            }
         }
     }
 
@@ -85,10 +142,13 @@ class MainActivity : FlutterActivity() {
         previewTiltTracker?.stop()
         previewTiltTracker = null
         tiltEventSink = null
+        methodChannel = null
         pendingLivePickerResult?.success(false)
         pendingLivePickerResult = null
         pendingPickImageResult?.success(null)
         pendingPickImageResult = null
+        pendingGallerySave?.third?.error("ACTIVITY_DESTROYED", "Activity closed before saving.", null)
+        pendingGallerySave = null
         executor.shutdownNow()
         super.onDestroy()
     }
@@ -118,6 +178,16 @@ class MainActivity : FlutterActivity() {
             val info = wm.wallpaperInfo ?: return false
             info.packageName == packageName &&
                 info.serviceName == FloorpaperLiveWallpaperService::class.java.name
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isLockScreenUsingLiveWallpaper(): Boolean {
+        if (!isLiveWallpaperActive()) return false
+        return try {
+            val wm = WallpaperManager.getInstance(applicationContext)
+            wm.getWallpaperId(WallpaperManager.FLAG_LOCK) < 0
         } catch (_: Exception) {
             false
         }
@@ -195,16 +265,36 @@ class MainActivity : FlutterActivity() {
 
         if (requestCode == REQ_PICK_IMAGE) {
             val pending = pendingPickImageResult
+            val allowMultiple = pendingPickAllowsMultiple
             pendingPickImageResult = null
-            val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
-            if (uri == null) {
-                pending?.success(null)
+            pendingPickAllowsMultiple = false
+
+            val uris = mutableListOf<Uri>()
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                val clip = data.clipData
+                if (clip != null && clip.itemCount > 0) {
+                    for (i in 0 until clip.itemCount) {
+                        clip.getItemAt(i)?.uri?.let { uris.add(it) }
+                    }
+                } else {
+                    data.data?.let { uris.add(it) }
+                }
+            }
+
+            if (uris.isEmpty()) {
+                pending?.success(if (allowMultiple) emptyList<Map<String, String>>() else null)
                 return
             }
             executor.execute {
                 try {
-                    val copied = copyUriToTempFile(uri)
-                    mainHandler.post { pending?.success(copied) }
+                    val copied = uris.map { copyUriToTempFile(it) }
+                    mainHandler.post {
+                        if (allowMultiple) {
+                            pending?.success(copied)
+                        } else {
+                            pending?.success(copied.firstOrNull())
+                        }
+                    }
                 } catch (e: Exception) {
                     mainHandler.post {
                         pending?.error("IMPORT_FAILED", e.message ?: "Could not read selected image", null)
@@ -215,6 +305,42 @@ class MainActivity : FlutterActivity() {
         }
 
         super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        if (requestCode == REQ_STORAGE_PERMISSION) {
+            val pending = pendingGallerySave
+            pendingGallerySave = null
+            if (pending == null) return
+            val (file, displayName, result) = pending
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                result.error(
+                    "PERMISSION_DENIED",
+                    "Storage permission is required to save images to Gallery.",
+                    null,
+                )
+                return
+            }
+            executor.execute {
+                try {
+                    if (!file.exists()) throw IllegalStateException("Rendered file does not exist")
+                    val savedName = savePngToGallery(file, displayName)
+                    mainHandler.post { result.success(savedName) }
+                } catch (e: Exception) {
+                    mainHandler.post {
+                        result.error("SAVE_GALLERY_FAILED", e.message, null)
+                    }
+                }
+            }
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
     private fun copyUriToTempFile(uri: Uri): Map<String, String> {
@@ -241,7 +367,8 @@ class MainActivity : FlutterActivity() {
         }
 
         val baseName = displayName.substringBeforeLast('.').ifBlank { "Custom Tile" }
-        val tempFile = File(applicationContext.cacheDir, "imported_${System.currentTimeMillis()}.$ext")
+        val uniqueSuffix = "${System.currentTimeMillis()}_${System.nanoTime() and 0xFFFF}"
+        val tempFile = File(applicationContext.cacheDir, "imported_$uniqueSuffix.$ext")
         cr.openInputStream(uri)?.use { input ->
             FileOutputStream(tempFile).use { output ->
                 input.copyTo(output)
@@ -289,6 +416,12 @@ class MainActivity : FlutterActivity() {
             if (!dir.exists()) dir.mkdirs()
             val outFile = File(dir, fileName)
             sourceFile.copyTo(outFile, overwrite = true)
+            MediaScannerConnection.scanFile(
+                applicationContext,
+                arrayOf(outFile.absolutePath),
+                arrayOf("image/png"),
+                null,
+            )
             return outFile.name
         }
     }
@@ -319,15 +452,47 @@ class MainActivity : FlutterActivity() {
             }
         })
 
-        MethodChannel(
+        val channel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
-            channelName
-        ).setMethodCallHandler { call, result ->
+            channelName,
+        )
+        methodChannel = channel
+        channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "consumeLaunchAction" -> {
                     val action = pendingLaunchAction
                     pendingLaunchAction = null
                     result.success(action)
+                }
+
+                "consumeSharedImages" -> {
+                    val items = synchronized(pendingSharedImages) {
+                        val copy = pendingSharedImages.toList()
+                        pendingSharedImages.clear()
+                        copy
+                    }
+                    result.success(items)
+                }
+
+                "openUrl" -> {
+                    val rawUrl = call.argument<String>("url")
+                    val uri = rawUrl?.let { Uri.parse(it) }
+                    val scheme = uri?.scheme?.lowercase()
+                    if (uri == null || (scheme != "http" && scheme != "https")) {
+                        result.error("INVALID_URL", "Only http/https URLs are supported.", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val viewIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                            addCategory(Intent.CATEGORY_BROWSABLE)
+                        }
+                        startActivity(viewIntent)
+                        result.success(true)
+                    } catch (_: ActivityNotFoundException) {
+                        result.success(false)
+                    } catch (e: Exception) {
+                        result.error("OPEN_URL_FAILED", e.message, null)
+                    }
                 }
 
                 "getWallpaperInfo" -> {
@@ -349,6 +514,19 @@ class MainActivity : FlutterActivity() {
 
                 "isLiveWallpaperActive" -> {
                     result.success(isLiveWallpaperActive())
+                }
+
+                "getLiveWallpaperState" -> {
+                    val active = isLiveWallpaperActive()
+                    val coversLock = isLockScreenUsingLiveWallpaper()
+                    val liveTilePath = LiveWallpaperConfig.load(applicationContext)?.tilePath
+                    result.success(
+                        mapOf(
+                            "active" to active,
+                            "coversLock" to coversLock,
+                            "tilePath" to liveTilePath,
+                        )
+                    )
                 }
 
                 "setLiveWallpaperConfig" -> {
@@ -469,21 +647,27 @@ class MainActivity : FlutterActivity() {
                     }
                 }
 
-                "pickImageFromDevice" -> {
+                "pickImageFromDevice", "pickImagesFromDevice" -> {
                     if (pendingPickImageResult != null) {
                         result.error("PICKER_ALREADY_OPEN", "Image picker is already open", null)
                         return@setMethodCallHandler
                     }
+                    val allowMultiple = call.method == "pickImagesFromDevice"
                     pendingPickImageResult = result
+                    pendingPickAllowsMultiple = allowMultiple
                     try {
                         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                             addCategory(Intent.CATEGORY_OPENABLE)
                             type = "image/*"
+                            if (allowMultiple) {
+                                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                            }
                         }
                         @Suppress("DEPRECATION")
                         startActivityForResult(intent, REQ_PICK_IMAGE)
                     } catch (e: Exception) {
                         pendingPickImageResult = null
+                        pendingPickAllowsMultiple = false
                         result.error("PICK_IMAGE_ERROR", e.message, null)
                     }
                 }
@@ -495,9 +679,28 @@ class MainActivity : FlutterActivity() {
                         result.error("INVALID_ARGUMENTS", "path is required", null)
                         return@setMethodCallHandler
                     }
+                    val file = File(path)
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                        val hasPermission = ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (!hasPermission) {
+                            if (pendingGallerySave != null) {
+                                result.error("PERMISSION_IN_PROGRESS", "Storage permission request already pending.", null)
+                                return@setMethodCallHandler
+                            }
+                            pendingGallerySave = Triple(file, displayName, result)
+                            ActivityCompat.requestPermissions(
+                                this@MainActivity,
+                                arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                                REQ_STORAGE_PERMISSION,
+                            )
+                            return@setMethodCallHandler
+                        }
+                    }
                     executor.execute {
                         try {
-                            val file = File(path)
                             if (!file.exists()) throw IllegalStateException("Rendered file does not exist")
                             val savedName = savePngToGallery(file, displayName)
                             mainHandler.post { result.success(savedName) }

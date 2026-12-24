@@ -3,8 +3,6 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/services.dart';
-
 import '../models/tile.dart';
 import '../models/tiling_config.dart';
 
@@ -478,12 +476,6 @@ Future<AnimatedTileFrames> loadTileFramesFromBytes(Uint8List bytes) async {
 /// Decodes every frame of [tile] (1 frame for static images, all frames for
 /// animated GIFs/WebPs).
 Future<AnimatedTileFrames> loadTileFramesForTile(Tile tile) async {
-  final Uint8List bytes;
-  if (tile.source == TileSource.bundled) {
-    final data = await rootBundle.load(tile.path);
-    bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-  } else {
-    bytes = await File(tile.path).readAsBytes();
-  }
+  final bytes = await File(tile.path).readAsBytes();
   return loadTileFramesFromBytes(bytes);
 }
