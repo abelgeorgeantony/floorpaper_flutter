@@ -5,6 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Privacy Policy - Floorpaper</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 1000'%3E%3Crect width='1000' height='1000' rx='180' fill='%23F3F0E8'/%3E%3Cg transform='translate(500 500) scale(0.78) translate(-500 -500)'%3E%3Cpolygon fill='%23141514' points='24.00,24.00 862.03,24.00 862.03,238.27 674.04,238.27 674.04,380.73 541.31,380.73 623.56,523.20 527.25,523.20 486.61,452.80 334.87,452.80 417.12,595.27 301.96,595.27 301.96,737.73 24.00,737.73'/%3E%3Cpolygon fill='%23D94322' points='976.00,976.00 137.97,976.00 137.97,761.73 325.96,761.73 325.96,619.27 458.69,619.27 376.44,476.80 472.75,476.80 513.39,547.20 665.13,547.20 582.88,404.73 698.04,404.73 698.04,262.27 976.00,262.27'/%3E%3C/g%3E%3C/svg%3E">
     <style>
         body {
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -16,19 +17,67 @@
             background-color: #f9f9f9;
         }
 
+        .page-header {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            border-bottom: 2px solid #eee;
+            padding-bottom: 12px;
+            margin-bottom: 16px;
+        }
+
+        .page-logo {
+            width: 52px;
+            height: 52px;
+            flex-shrink: 0;
+            border-radius: 10px;
+            overflow: hidden;
+            border: 1px solid #e2dfd7;
+            display: block;
+        }
+
+        .page-logo svg {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+
+        .page-title {
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+        }
+
+        .app-name {
+            font-size: 0.9em;
+            font-weight: 600;
+            color: #666;
+            line-height: 1.2;
+            margin: 0 0 2px;
+        }
+
         h1,
         h2 {
             color: #2c3e50;
         }
 
         h1 {
-            border-bottom: 2px solid #eee;
-            padding-bottom: 10px;
+            margin: 0;
+            line-height: 1.2;
+        }
+
+        h2 {
+            margin-top: 28px;
         }
 
         p,
         li {
             margin-bottom: 15px;
+        }
+
+        code {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            font-size: 0.9em;
         }
 
         .footer {
@@ -53,54 +102,105 @@
 
 <body>
 
-    <h1>Privacy Policy</h1>
-    <p><strong>Last updated:</strong> October 12, 2026</p>
+    <div class="page-header">
+        <span class="page-logo" aria-hidden="true">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" role="img" aria-label="Floorpaper Logo">
+                <rect width="1000" height="1000" fill="#F3F0E8" />
+                <g transform="translate(500 500) scale(0.78) translate(-500 -500)">
+                    <polygon fill="#141514" points="24.00,24.00 862.03,24.00 862.03,238.27 674.04,238.27 674.04,380.73 541.31,380.73 623.56,523.20 527.25,523.20 486.61,452.80 334.87,452.80 417.12,595.27 301.96,595.27 301.96,737.73 24.00,737.73" />
+                    <polygon fill="#D94322" points="976.00,976.00 137.97,976.00 137.97,761.73 325.96,761.73 325.96,619.27 458.69,619.27 376.44,476.80 472.75,476.80 513.39,547.20 665.13,547.20 582.88,404.73 698.04,404.73 698.04,262.27 976.00,262.27" />
+                </g>
+            </svg>
+        </span>
+        <div class="page-title">
+            <div class="app-name">Floorpaper</div>
+            <h1>Privacy Policy</h1>
+        </div>
+    </div>
 
-    <p>Floorpaper ("we", "our", or "the app") is a free, open-source Android application. We are committed to protecting
-        your privacy. This Privacy Policy explains how we handle information when you use our app.</p>
+    <p><strong>Last updated:</strong> December 24, 2026</p>
 
-    <h2>1. Information Collection and Use</h2>
-    <p><strong>We do not collect, store, or share any personal information.</strong> Floorpaper does not require you to
-        create an account, and we do not use any analytics, crash-reporting, tracking, or advertising SDKs.</p>
+    <p>Floorpaper is a free, open-source Android application developed and maintained by Abel George Antony as an
+        independent developer. This Privacy Policy explains how Floorpaper handles information when you use the app.</p>
+
+    <h2>1. Information the App Collects</h2>
+    <p><strong>Floorpaper does not collect, store, or share any personal information.</strong> The app does not require
+        you to create an account, and it does not include any analytics, crash-reporting, tracking, or advertising SDKs.
+        There are no developer-run backend servers receiving data from your device.</p>
 
     <h3>Local Storage</h3>
-    <p>The app stores your preferences (such as your current wallpaper configuration) and downloaded wallpaper tiles
-        locally on your device's internal storage. This data never leaves your phone and is only used to provide the
-        core functionality of the app—allowing you to apply tiled wallpapers and access downloaded images offline.</p>
+    <p>Floorpaper stores your preferences (such as your theme choice, favorite tiles, recent colors, and active static
+        or live wallpaper configurations), a local cache of the tile catalogue and thumbnails, downloaded wallpaper tiles,
+        and any custom tiles you import locally in your device's internal app storage. This data never leaves your phone
+        and is only used to provide the core functionality of the app, including offline access.</p>
 
-    <h2>2. App Permissions</h2>
-    <p>To function properly, Floorpaper requires the following Android permissions:</p>
+    <h2>2. Live Wallpaper &amp; Motion Sensors</h2>
+    <p>Floorpaper includes an optional Android Live Wallpaper with motion modes such as <strong>Tilt</strong> and
+        <strong>Gravity</strong>. When enabled, the app reads your device's orientation / rotation-vector sensors purely
+        to move or steer the tiled wallpaper visually in real time.</p>
     <ul>
-        <li><strong>Internet:</strong> Used solely to fetch the catalog of available wallpaper tiles and to download the
-            image files you select from our public GitHub repository.</li>
-        <li><strong>Set Wallpaper:</strong> Used to apply the tiled images you create as your device's home screen or
-            lock screen wallpaper.</li>
+        <li>Sensor readings are processed strictly in memory on your device and are <strong>never logged, stored, or
+                transmitted</strong> off your phone.</li>
+        <li>Sensors are only active when a tilt-based mode is enabled and the wallpaper is visible, and they are
+            automatically stopped when the screen turns off, when Battery Saver is active, or when using static or
+            non-sensor modes.</li>
     </ul>
 
-    <h2>3. Third-Party Services</h2>
-    <p>The app downloads wallpaper metadata and image files from a public GitHub repository
-        (<code>github.com/abelgeorgeantony/tiles-archive</code>). When your device requests these files, GitHub's
-        servers will standardly log your IP address. We do not track these requests, nor do we associate them with any
-        personal identity.</p>
+    <h2>3. Custom Images, Saving to Gallery &amp; Sharing</h2>
+    <ul>
+        <li><strong>Importing custom tiles:</strong> If you import an image or GIF from your device, Floorpaper uses
+            Android's system file/photo picker so the app only accesses the specific file you select. It is copied into
+            local app storage and never uploaded anywhere.</li>
+        <li><strong>Saving and sharing wallpapers:</strong> When you choose to save a rendered wallpaper to your
+            Gallery or share it, the generated image is written to your device's photo gallery or passed directly to the
+            app you choose through Android's system share sheet.</li>
+    </ul>
 
-    <h2>4. Data Security</h2>
-    <p>Because we do not collect or transmit any personal data to our own servers, there is no risk of your personal
-        data being compromised through our app. All downloaded assets and configurations are stored securely in your
-        device's local application support directories.</p>
+    <h2>4. App Permissions</h2>
+    <p>To function properly, Floorpaper uses the following Android permissions:</p>
+    <ul>
+        <li><strong>Internet</strong> (<code>INTERNET</code>): Used solely to fetch the public catalog of available
+            wallpaper tiles, preview thumbnails, and the image files or tile packs you choose to download from GitHub.</li>
+        <li><strong>Set Wallpaper</strong> (<code>SET_WALLPAPER</code>, <code>SET_WALLPAPER_HINTS</code>): Used to apply
+            the tiled images you create as your device's home screen or lock screen wallpaper and size them for your
+            display.</li>
+        <li><strong>Live Wallpaper Service</strong> (<code>BIND_WALLPAPER</code>): Allows Android to run Floorpaper's
+            live wallpaper when you explicitly select it in Android's wallpaper picker.</li>
+    </ul>
 
-    <h2>5. Children's Privacy</h2>
-    <p>Our app does not address anyone under the age of 13. We do not knowingly collect personally identifiable
-        information from children under 13.</p>
+    <h2>5. Third-Party Services</h2>
+    <p>The app downloads wallpaper metadata, thumbnails, and tile packs directly from my public GitHub repository
+        (<code>github.com/abelgeorgeantony/tiles-archive</code> and <code>raw.githubusercontent.com</code>, including
+        GitHub Releases). When your device requests these files, GitHub's servers may log standard connection details
+        such as your IP address. I do not receive or track these requests, nor associate them with any personal
+        identity. See
+        <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement"
+            target="_blank" rel="noopener noreferrer">GitHub's Privacy Statement</a> for more information.</p>
+    <p>If you install or update Floorpaper via Google Play, Google Play's privacy policy applies to that distribution
+        service.</p>
 
-    <h2>6. Changes to This Privacy Policy</h2>
-    <p>We may update our Privacy Policy from time to time. Any changes will be posted on this page with an updated "Last
-        updated" date. You are advised to review this Privacy Policy periodically for any changes.</p>
+    <h2>6. Data Security &amp; Deletion</h2>
+    <p>Because Floorpaper does not collect or transmit any personal data to external servers, your data stays under your
+        control on your device. You can delete downloaded or imported tiles inside the app at any time, or remove all
+        app data completely by clearing Floorpaper's storage in Android Settings or uninstalling the app.</p>
 
-    <h2>7. Contact Us</h2>
-    <p>If you have any questions or suggestions about our Privacy Policy, do not hesitate to contact us via our GitHub
-        repository:</p>
-    <p><a href="https://github.com/abelgeorgeantony/floorpaper_flutter/issues"
-            target="_blank">github.com/abelgeorgeantony/floorpaper_flutter/issues</a></p>
+    <h2>7. Children's Privacy</h2>
+    <p>Floorpaper does not collect personally identifiable information from anyone, including children under the age of
+        13 (or the applicable age of digital consent in your region).</p>
+
+    <h2>8. Changes to This Privacy Policy</h2>
+    <p>I may update this Privacy Policy from time to time if app features or permissions change. Any updates will be
+        posted on this page with an updated "Last updated" date.</p>
+
+    <h2>9. Contact</h2>
+    <p>If you have any questions, concerns, or suggestions about this Privacy Policy, you can reach me directly by email
+        or via GitHub:</p>
+    <ul>
+        <li><strong>Email:</strong> <a
+                href="mailto:social.abelgeorgeantony@gmail.com">social.abelgeorgeantony@gmail.com</a></li>
+        <li><strong>GitHub Issues:</strong> <a href="https://github.com/abelgeorgeantony/floorpaper_flutter/issues"
+                target="_blank" rel="noopener noreferrer">github.com/abelgeorgeantony/floorpaper_flutter/issues</a></li>
+    </ul>
 
     <div class="footer">
         <p>&copy; 2026 Abel George Antony. All rights reserved.</p>

@@ -1,0 +1,1935 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Floorpaper — Tiled Wallpapers for Android</title>
+    <meta name="description" content="Floorpaper is a free Android app for creating static and live tiled wallpapers from repeating tiles, pixel art, animated GIFs, or your own images.">
+    <meta name="theme-color" content="#F3F0E8">
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 1000'%3E%3Crect width='1000' height='1000' rx='180' fill='%23F3F0E8'/%3E%3Cg transform='translate(500 500) scale(0.78) translate(-500 -500)'%3E%3Cpolygon fill='%23141514' points='24.00,24.00 862.03,24.00 862.03,238.27 674.04,238.27 674.04,380.73 541.31,380.73 623.56,523.20 527.25,523.20 486.61,452.80 334.87,452.80 417.12,595.27 301.96,595.27 301.96,737.73 24.00,737.73'/%3E%3Cpolygon fill='%23D94322' points='976.00,976.00 137.97,976.00 137.97,761.73 325.96,761.73 325.96,619.27 458.69,619.27 376.44,476.80 472.75,476.80 513.39,547.20 665.13,547.20 582.88,404.73 698.04,404.73 698.04,262.27 976.00,262.27'/%3E%3C/g%3E%3C/svg%3E">
+    <style>
+        :root {
+            --chalk: #F3F0E8;
+            --paper: #FAF8F3;
+            --white: #FFFFFF;
+            --ink: #141514;
+            --ink-2: #4A4B48;
+            --ink-3: #6D6D67;
+            --vermilion: #D94322;
+            --vermilion-dark: #BA3619;
+            --hairline: #DDD8CB;
+            --hairline-strong: #C9C3B4;
+            --dark-surface: #1B1C1B;
+            --dark-hairline: #2D2E2B;
+            --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+            --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            --max: 1080px;
+        }
+
+        *,
+        *::before,
+        *::after {
+            box-sizing: border-box;
+        }
+
+        html {
+            scroll-behavior: smooth;
+        }
+
+        body {
+            margin: 0;
+            font-family: var(--sans);
+            color: var(--ink);
+            background-color: var(--chalk);
+            line-height: 1.55;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        a {
+            color: inherit;
+        }
+
+        a:focus-visible,
+        button:focus-visible,
+        input:focus-visible {
+            outline: 2px solid var(--vermilion);
+            outline-offset: 2px;
+        }
+
+        .container {
+            width: 100%;
+            max-width: var(--max);
+            margin: 0 auto;
+            padding: 0 24px;
+        }
+
+        /* ── Navigation ─────────────────────────────────────────────── */
+        .site-nav {
+            position: sticky;
+            top: 0;
+            z-index: 40;
+            background: rgba(243, 240, 232, 0.94);
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+            border-bottom: 1px solid var(--hairline);
+        }
+
+        .nav-inner {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            height: 60px;
+            gap: 16px;
+        }
+
+        .brand {
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            text-decoration: none;
+            font-weight: 700;
+            font-size: 1.02rem;
+            letter-spacing: -0.02em;
+        }
+
+        .brand-mark {
+            width: 28px;
+            height: 28px;
+            border-radius: 6px;
+            overflow: hidden;
+            border: 1px solid var(--hairline-strong);
+            display: block;
+            flex-shrink: 0;
+        }
+
+        .brand-mark svg {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+
+        .nav-links {
+            display: flex;
+            align-items: center;
+            gap: 22px;
+            font-size: 0.9rem;
+        }
+
+        .nav-links a {
+            text-decoration: none;
+            color: var(--ink-2);
+            transition: color 0.12s ease;
+        }
+
+        .nav-links a:hover {
+            color: var(--ink);
+        }
+
+        .nav-cta {
+            display: inline-flex;
+            align-items: center;
+            padding: 7px 13px;
+            border-radius: 7px;
+            background: var(--ink);
+            color: var(--chalk) !important;
+            font-size: 0.84rem;
+            font-weight: 600;
+            text-decoration: none;
+            transition: background 0.12s ease;
+        }
+
+        .nav-cta:hover {
+            background: var(--vermilion);
+        }
+
+        /* ── Hero & Interactive Preview ─────────────────────────────── */
+        .hero {
+            padding: 48px 0 56px;
+            border-bottom: 1px solid var(--hairline);
+            background-image:
+                linear-gradient(to right, rgba(20, 21, 20, 0.035) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(20, 21, 20, 0.035) 1px, transparent 1px);
+            background-size: 40px 40px;
+        }
+
+        .hero-grid {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+            gap: 48px;
+            align-items: center;
+        }
+
+        .eyebrow {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            font-family: var(--mono);
+            font-size: 0.75rem;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            color: var(--ink-2);
+            margin-bottom: 14px;
+        }
+
+        .eyebrow-dot {
+            width: 6px;
+            height: 6px;
+            background: var(--vermilion);
+            display: inline-block;
+        }
+
+        .hero h1 {
+            margin: 0 0 16px;
+            font-size: clamp(2.1rem, 4vw, 3.2rem);
+            line-height: 1.08;
+            letter-spacing: -0.03em;
+            font-weight: 700;
+            color: var(--ink);
+        }
+
+        .hero-lead {
+            margin: 0 0 26px;
+            font-size: 1.02rem;
+            color: var(--ink-2);
+            max-width: 48ch;
+        }
+
+        .hero-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-bottom: 32px;
+        }
+
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            height: 44px;
+            padding: 0 18px;
+            border-radius: 8px;
+            font-size: 0.92rem;
+            font-weight: 600;
+            text-decoration: none;
+            border: 1px solid transparent;
+            cursor: pointer;
+            transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+        }
+
+        .btn-primary {
+            background: var(--vermilion);
+            color: #FFFFFF;
+        }
+
+        .btn-primary:hover {
+            background: var(--vermilion-dark);
+        }
+
+        .btn-secondary {
+            background: var(--paper);
+            color: var(--ink);
+            border-color: var(--hairline-strong);
+        }
+
+        .btn-secondary:hover {
+            background: var(--white);
+            border-color: var(--ink);
+        }
+
+        .hero-specs {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            border-top: 1px solid var(--hairline-strong);
+            padding-top: 18px;
+            max-width: 440px;
+            gap: 14px;
+        }
+
+        .spec-value {
+            font-family: var(--mono);
+            font-size: 1.25rem;
+            font-weight: 700;
+            color: var(--ink);
+            line-height: 1.15;
+        }
+
+        .spec-label {
+            font-size: 0.78rem;
+            color: var(--ink-3);
+            margin-top: 3px;
+        }
+
+        /* ── Interactive Phone Preview ──────────────────────────────── */
+        .studio {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+
+        .studio-stage {
+            width: 100%;
+            max-width: 440px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 14px;
+        }
+
+        .phone-shell {
+            position: relative;
+            width: 264px;
+            aspect-ratio: 9 / 18.2;
+            padding: 9px;
+            border-radius: 34px;
+            background: #141514;
+            box-shadow: 0 18px 40px -18px rgba(20, 21, 20, 0.34);
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        .phone-screen {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            border-radius: 26px;
+            overflow: hidden;
+            background: #141514;
+            cursor: grab;
+            touch-action: none;
+        }
+
+        .phone-screen.is-dragging {
+            cursor: grabbing;
+        }
+
+        .phone-screen.mode-flow {
+            cursor: default;
+        }
+
+        .phone-screen.mode-gravity {
+            cursor: crosshair;
+        }
+
+        .phone-screen canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+
+        .phone-camera {
+            position: absolute;
+            top: 9px;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 9px;
+            height: 9px;
+            border-radius: 50%;
+            background: #141514;
+            z-index: 5;
+            pointer-events: none;
+        }
+
+        .phone-overlay {
+            position: absolute;
+            inset: 0;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            padding: 24px 16px 14px;
+            z-index: 3;
+            background: linear-gradient(
+                to bottom,
+                rgba(20, 21, 20, 0.44) 0%,
+                rgba(20, 21, 20, 0.16) 28%,
+                rgba(20, 21, 20, 0) 48%,
+                rgba(20, 21, 20, 0) 78%,
+                rgba(20, 21, 20, 0.36) 100%
+            );
+            transition: opacity 0.18s ease;
+        }
+
+        .phone-screen.clean-view .phone-overlay,
+        .phone-screen.clean-view .phone-hud-badge {
+            opacity: 0;
+        }
+
+        .phone-clock {
+            text-align: center;
+            margin-top: 12px;
+            color: #FFFFFF;
+            text-shadow: 0 1px 10px rgba(0, 0, 0, 0.45);
+        }
+
+        .phone-clock-time {
+            font-size: 2.6rem;
+            font-weight: 700;
+            letter-spacing: -0.04em;
+            line-height: 1;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .phone-clock-date {
+            font-size: 0.72rem;
+            font-weight: 500;
+            opacity: 0.94;
+            margin-top: 4px;
+        }
+
+        .phone-dock {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 8px 12px;
+            border-radius: 16px;
+            background: rgba(20, 21, 20, 0.42);
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+        }
+
+        .dock-dot {
+            width: 26px;
+            height: 26px;
+            border-radius: 8px;
+            background: rgba(255, 255, 255, 0.24);
+        }
+
+        .dock-dot.accent {
+            background: var(--vermilion);
+        }
+
+        .phone-hud-badge {
+            position: absolute;
+            top: 12px;
+            right: 12px;
+            z-index: 4;
+            padding: 2px 7px;
+            border-radius: 999px;
+            background: rgba(20, 21, 20, 0.72);
+            color: #F3F0E8;
+            font-family: var(--mono);
+            font-size: 0.6rem;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity 0.18s ease;
+        }
+
+        .phone-hud-badge.visible {
+            opacity: 1;
+        }
+
+        /* Studio Console */
+        .studio-console {
+            width: 100%;
+            background: var(--paper);
+            border: 1px solid var(--hairline-strong);
+            border-radius: 12px;
+            padding: 13px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .console-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .console-label {
+            font-family: var(--mono);
+            font-size: 0.68rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--ink-3);
+            flex-shrink: 0;
+            width: 56px;
+        }
+
+        .swatch-row {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 6px;
+            width: 100%;
+        }
+
+        .tile-swatch {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 5px 6px;
+            border-radius: 7px;
+            border: 1px solid var(--hairline);
+            background: var(--white);
+            cursor: pointer;
+            font-family: var(--sans);
+            font-size: 0.75rem;
+            font-weight: 600;
+            color: var(--ink-2);
+            transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+        }
+
+        .tile-swatch canvas {
+            width: 22px;
+            height: 22px;
+            border-radius: 4px;
+            flex-shrink: 0;
+            border: 1px solid rgba(20, 21, 20, 0.1);
+            display: block;
+        }
+
+        .tile-swatch span {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .tile-swatch:hover {
+            border-color: var(--ink-3);
+            color: var(--ink);
+        }
+
+        .tile-swatch[aria-pressed="true"] {
+            border-color: var(--ink);
+            background: var(--ink);
+            color: var(--chalk);
+        }
+
+        .seg-group {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 3px;
+            width: 100%;
+            background: var(--chalk);
+            border: 1px solid var(--hairline);
+            border-radius: 7px;
+            padding: 3px;
+        }
+
+        .seg-btn {
+            border: 0;
+            background: transparent;
+            color: var(--ink-2);
+            font-family: var(--sans);
+            font-size: 0.75rem;
+            font-weight: 600;
+            padding: 6px 4px;
+            border-radius: 5px;
+            cursor: pointer;
+            transition: background 0.12s ease, color 0.12s ease;
+        }
+
+        .seg-btn:hover {
+            color: var(--ink);
+        }
+
+        .seg-btn[aria-pressed="true"] {
+            background: var(--ink);
+            color: var(--chalk);
+        }
+
+        .slider-wrap {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex: 1;
+            min-width: 0;
+        }
+
+        .slider-wrap input[type="range"] {
+            flex: 1;
+            min-width: 80px;
+            accent-color: var(--vermilion);
+            cursor: pointer;
+            margin: 0;
+        }
+
+        .mono-val {
+            font-family: var(--mono);
+            font-size: 0.74rem;
+            color: var(--ink);
+            min-width: 44px;
+            text-align: right;
+            font-weight: 600;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .rot-controls {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex: 1;
+        }
+
+        .rot-controls .rot-spacer {
+            flex: 1;
+        }
+
+        .mini-btn {
+            height: 28px;
+            padding: 0 9px;
+            border-radius: 6px;
+            border: 1px solid var(--hairline-strong);
+            background: var(--white);
+            color: var(--ink);
+            font-family: var(--mono);
+            font-size: 0.73rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: border-color 0.12s ease, background 0.12s ease;
+        }
+
+        .mini-btn:hover {
+            border-color: var(--ink);
+            background: var(--chalk);
+        }
+
+        .mini-btn[aria-pressed="true"] {
+            background: var(--ink);
+            border-color: var(--ink);
+            color: var(--chalk);
+        }
+
+        .console-hint {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            padding-top: 8px;
+            border-top: 1px solid var(--hairline);
+            font-size: 0.73rem;
+            color: var(--ink-3);
+        }
+
+        /* ── Sections ───────────────────────────────────────────────── */
+        section.band {
+            padding: 64px 0;
+            border-bottom: 1px solid var(--hairline);
+        }
+
+        .section-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-end;
+            gap: 24px;
+            margin-bottom: 32px;
+            flex-wrap: wrap;
+        }
+
+        .section-kicker {
+            font-family: var(--mono);
+            font-size: 0.73rem;
+            text-transform: uppercase;
+            letter-spacing: 0.07em;
+            color: var(--vermilion);
+            margin: 0 0 6px;
+            font-weight: 600;
+        }
+
+        .section-title {
+            margin: 0;
+            font-size: clamp(1.5rem, 2.5vw, 2rem);
+            letter-spacing: -0.025em;
+            line-height: 1.18;
+        }
+
+        .section-sub {
+            margin: 0;
+            max-width: 44ch;
+            color: var(--ink-2);
+            font-size: 0.94rem;
+        }
+
+        /* ── Feature Grid ───────────────────────────────────────────── */
+        .feature-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            border-top: 1px solid var(--hairline-strong);
+            border-left: 1px solid var(--hairline-strong);
+            background: var(--paper);
+        }
+
+        .feature-cell {
+            padding: 24px 22px;
+            border-right: 1px solid var(--hairline-strong);
+            border-bottom: 1px solid var(--hairline-strong);
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .feature-icon {
+            width: 32px;
+            height: 32px;
+            border-radius: 7px;
+            border: 1px solid var(--hairline-strong);
+            background: var(--chalk);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--ink);
+        }
+
+        .feature-cell h3 {
+            margin: 2px 0 0;
+            font-size: 1rem;
+            letter-spacing: -0.01em;
+            line-height: 1.25;
+        }
+
+        .feature-cell p {
+            margin: 0;
+            font-size: 0.9rem;
+            color: var(--ink-2);
+        }
+
+        /* ── Archive Band ───────────────────────────────────────────── */
+        .archive-band {
+            background: var(--ink);
+            color: var(--chalk);
+            padding: 68px 0;
+            border-bottom: 1px solid var(--dark-hairline);
+        }
+
+        .archive-band .section-title {
+            color: var(--chalk);
+        }
+
+        .archive-band .section-sub {
+            color: #B4B1A8;
+        }
+
+        .pack-grid {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            border-top: 1px solid var(--dark-hairline);
+            border-left: 1px solid var(--dark-hairline);
+        }
+
+        .pack-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 12px;
+            padding: 13px 16px;
+            border-right: 1px solid var(--dark-hairline);
+            border-bottom: 1px solid var(--dark-hairline);
+            background: var(--dark-surface);
+        }
+
+        .pack-name {
+            font-size: 0.92rem;
+            font-weight: 500;
+            color: var(--chalk);
+        }
+
+        .pack-count {
+            font-family: var(--mono);
+            font-size: 0.8rem;
+            color: #9E9B92;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .pack-item.highlight .pack-count {
+            color: #F07356;
+        }
+
+        .archive-footer {
+            margin-top: 22px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 16px;
+            flex-wrap: wrap;
+            font-size: 0.88rem;
+            color: #B4B1A8;
+        }
+
+        .archive-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            color: var(--chalk);
+            font-weight: 600;
+            text-decoration: none;
+            border-bottom: 1px solid var(--vermilion);
+            padding-bottom: 2px;
+        }
+
+        .archive-link:hover {
+            color: #F07356;
+        }
+
+        /* ── Technical Details & Download ───────────────────────────── */
+        .details-grid {
+            display: grid;
+            grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+            gap: 44px;
+            align-items: start;
+        }
+
+        .spec-list {
+            list-style: none;
+            margin: 18px 0 0;
+            padding: 0;
+            border-top: 1px solid var(--hairline-strong);
+        }
+
+        .spec-list li {
+            display: grid;
+            grid-template-columns: 136px minmax(0, 1fr);
+            gap: 14px;
+            padding: 12px 0;
+            border-bottom: 1px solid var(--hairline);
+            font-size: 0.9rem;
+        }
+
+        .spec-key {
+            font-family: var(--mono);
+            font-size: 0.76rem;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: var(--ink-3);
+            padding-top: 2px;
+        }
+
+        .spec-val {
+            color: var(--ink);
+        }
+
+        .spec-val a {
+            color: var(--vermilion);
+            font-weight: 600;
+            text-decoration: none;
+        }
+
+        .spec-val a:hover {
+            text-decoration: underline;
+        }
+
+        .install-box {
+            background: var(--paper);
+            border: 1px solid var(--hairline-strong);
+            border-radius: 12px;
+            padding: 24px;
+        }
+
+        .install-box h3 {
+            margin: 0 0 8px;
+            font-size: 1.12rem;
+            letter-spacing: -0.015em;
+        }
+
+        .install-box p {
+            margin: 0 0 18px;
+            font-size: 0.9rem;
+            color: var(--ink-2);
+        }
+
+        .install-actions {
+            display: flex;
+            flex-direction: column;
+            gap: 9px;
+        }
+
+        .install-meta {
+            margin-top: 14px;
+            padding-top: 12px;
+            border-top: 1px solid var(--hairline);
+            display: flex;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 8px;
+            font-family: var(--mono);
+            font-size: 0.72rem;
+            color: var(--ink-3);
+        }
+
+        /* ── Footer ─────────────────────────────────────────────────── */
+        .site-footer {
+            padding: 30px 0 42px;
+            font-size: 0.85rem;
+            color: var(--ink-2);
+        }
+
+        .footer-inner {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 16px;
+        }
+
+        .footer-links {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 18px;
+        }
+
+        .footer-links a {
+            text-decoration: none;
+            color: var(--ink-2);
+        }
+
+        .footer-links a:hover {
+            color: var(--vermilion);
+            text-decoration: underline;
+        }
+
+        /* ── Responsive ─────────────────────────────────────────────── */
+        @media (max-width: 920px) {
+            .hero-grid {
+                grid-template-columns: 1fr;
+                gap: 36px;
+            }
+
+            .feature-grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+
+            .pack-grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+
+            .details-grid {
+                grid-template-columns: 1fr;
+                gap: 28px;
+            }
+        }
+
+        @media (max-width: 600px) {
+            .container {
+                padding: 0 16px;
+            }
+
+            .nav-links .hide-sm {
+                display: none;
+            }
+
+            .hero {
+                padding: 32px 0 44px;
+            }
+
+            .feature-grid {
+                grid-template-columns: 1fr;
+            }
+
+            .swatch-row {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+
+            .spec-list li {
+                grid-template-columns: 1fr;
+                gap: 3px;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <header class="site-nav">
+        <div class="container nav-inner">
+            <a class="brand" href="./">
+                <span class="brand-mark" aria-hidden="true">
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">
+                        <rect width="1000" height="1000" fill="#F3F0E8" />
+                        <g transform="translate(500 500) scale(0.78) translate(-500 -500)">
+                            <polygon fill="#141514" points="24.00,24.00 862.03,24.00 862.03,238.27 674.04,238.27 674.04,380.73 541.31,380.73 623.56,523.20 527.25,523.20 486.61,452.80 334.87,452.80 417.12,595.27 301.96,595.27 301.96,737.73 24.00,737.73" />
+                            <polygon fill="#D94322" points="976.00,976.00 137.97,976.00 137.97,761.73 325.96,761.73 325.96,619.27 458.69,619.27 376.44,476.80 472.75,476.80 513.39,547.20 665.13,547.20 582.88,404.73 698.04,404.73 698.04,262.27 976.00,262.27" />
+                        </g>
+                    </svg>
+                </span>
+                <span>Floorpaper</span>
+            </a>
+
+            <nav class="nav-links" aria-label="Primary">
+                <a class="hide-sm" href="#preview">Preview</a>
+                <a class="hide-sm" href="#features">Features</a>
+                <a class="hide-sm" href="#archive">Archive</a>
+                <a href="./privacy_policy/">Privacy</a>
+                <a class="nav-cta" href="https://play.google.com/store/apps/details?id=com.abelgeorgeantony.floorpaper" target="_blank" rel="noopener noreferrer">
+                    Google Play
+                </a>
+            </nav>
+        </div>
+    </header>
+
+    <main>
+        <section class="hero" id="preview">
+            <div class="container hero-grid">
+                <div>
+                    <div class="eyebrow">
+                        <span class="eyebrow-dot" aria-hidden="true"></span>
+                        Android 7.0+ &middot; Static &amp; Live Wallpapers
+                    </div>
+                    <h1>Tiled wallpapers for Android.</h1>
+                    <p class="hero-lead">
+                        Arrange repeating tiles, pixel art, animated GIFs, or your own images into static home/lock
+                        wallpapers or live wallpapers with optional motion. Free, with no ads, accounts, or analytics.
+                    </p>
+
+                    <div class="hero-actions">
+                        <a class="btn btn-primary" href="https://play.google.com/store/apps/details?id=com.abelgeorgeantony.floorpaper" target="_blank" rel="noopener noreferrer">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                <path d="M3.6 2.3c-.4.4-.6 1-.6 1.8v15.8c0 .8.2 1.4.6 1.8l.1.1 8.9-8.9v-.2L3.7 2.2l-.1.1zm11.9 12.6-2.9-2.9v-.2l2.9-2.9.1.1 3.5 2c1 .6 1 1.5 0 2.1l-3.5 2-.1-.1zm-11.8 6.9 10.6-6-2.7-2.7-7.9 8.7zm0-19.6 7.9 8.7 2.7-2.7-10.6-6z" />
+                            </svg>
+                            Google Play
+                        </a>
+                        <a class="btn btn-secondary" href="https://github.com/abelgeorgeantony/floorpaper_flutter" target="_blank" rel="noopener noreferrer">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1-.02-1.96-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.9 10.9 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.42.36.79 1.07.79 2.15 0 1.55-.01 2.8-.01 3.18 0 .31.21.66.79.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z" />
+                            </svg>
+                            GitHub
+                        </a>
+                    </div>
+
+                    <div class="hero-specs">
+                        <div>
+                            <div class="spec-value">4,815</div>
+                            <div class="spec-label">Catalogue tiles</div>
+                        </div>
+                        <div>
+                            <div class="spec-value">16</div>
+                            <div class="spec-label">Downloadable packs</div>
+                        </div>
+                        <div>
+                            <div class="spec-value">0</div>
+                            <div class="spec-label">Ads or trackers</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Interactive Tiling Preview -->
+                <div class="studio" aria-label="Interactive tiling preview">
+                    <div class="studio-stage">
+                        <div class="phone-shell">
+                            <div class="phone-screen" id="phoneScreen">
+                                <span class="phone-camera" aria-hidden="true"></span>
+                                <canvas id="tileCanvas"></canvas>
+                                <div class="phone-hud-badge" id="motionHud">Tilt</div>
+                                <div class="phone-overlay" aria-hidden="true">
+                                    <div class="phone-clock">
+                                        <div class="phone-clock-time" id="clockTime">12:00</div>
+                                        <div class="phone-clock-date" id="clockDate">Android</div>
+                                    </div>
+                                    <div class="phone-dock">
+                                        <span class="dock-dot"></span>
+                                        <span class="dock-dot"></span>
+                                        <span class="dock-dot accent"></span>
+                                        <span class="dock-dot"></span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="studio-console" id="studioConsole">
+                            <div class="console-row">
+                                <span class="console-label">Tile</span>
+                                <div class="swatch-row" id="tilePicker">
+                                    <button type="button" class="tile-swatch" data-tile="tsugite" aria-pressed="true">
+                                        <canvas width="44" height="44"></canvas>
+                                        <span>Tsugite</span>
+                                    </button>
+                                    <button type="button" class="tile-swatch" data-tile="ceramic" aria-pressed="false">
+                                        <canvas width="44" height="44"></canvas>
+                                        <span>Arcs</span>
+                                    </button>
+                                    <button type="button" class="tile-swatch" data-tile="wave" aria-pressed="false">
+                                        <canvas width="44" height="44"></canvas>
+                                        <span>Waves</span>
+                                    </button>
+                                    <button type="button" class="tile-swatch" data-tile="pixel" aria-pressed="false">
+                                        <canvas width="44" height="44"></canvas>
+                                        <span>Pixel GIF</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div class="console-row">
+                                <span class="console-label">Pattern</span>
+                                <div class="seg-group" id="patternPicker">
+                                    <button type="button" class="seg-btn" data-pattern="grid" aria-pressed="true">Grid</button>
+                                    <button type="button" class="seg-btn" data-pattern="brick" aria-pressed="false">Brick</button>
+                                    <button type="button" class="seg-btn" data-pattern="halfDrop" aria-pressed="false">Half-drop</button>
+                                    <button type="button" class="seg-btn" data-pattern="mirror" aria-pressed="false">Mirror</button>
+                                </div>
+                            </div>
+
+                            <div class="console-row">
+                                <span class="console-label">Motion</span>
+                                <div class="seg-group" id="motionPicker">
+                                    <button type="button" class="seg-btn" data-motion="none" aria-pressed="false">None</button>
+                                    <button type="button" class="seg-btn" data-motion="tilt" aria-pressed="true">Tilt</button>
+                                    <button type="button" class="seg-btn" data-motion="drift" aria-pressed="false">Drift</button>
+                                    <button type="button" class="seg-btn" data-motion="gravity" aria-pressed="false">Gravity</button>
+                                </div>
+                            </div>
+
+                            <div class="console-row">
+                                <span class="console-label">Size</span>
+                                <div class="slider-wrap">
+                                    <input type="range" id="sizeSlider" min="3" max="12" step="1" value="9" aria-label="Tile size">
+                                    <span class="mono-val" id="sizeVal">6 col</span>
+                                </div>
+                            </div>
+
+                            <div class="console-row">
+                                <span class="console-label">Rotate</span>
+                                <div class="rot-controls">
+                                    <button type="button" class="mini-btn" id="rotLeft" aria-label="Rotate tile minus 45 degrees">&minus;45&deg;</button>
+                                    <span class="mono-val" id="rotVal" style="min-width: 38px; text-align: center;">0&deg;</span>
+                                    <button type="button" class="mini-btn" id="rotRight" aria-label="Rotate tile plus 45 degrees">+45&deg;</button>
+                                    <span class="rot-spacer"></span>
+                                    <button type="button" class="mini-btn" id="resetBtn">Reset</button>
+                                    <button type="button" class="mini-btn" id="toggleHudBtn" aria-pressed="false">Hide UI</button>
+                                </div>
+                            </div>
+
+                            <div class="console-hint">
+                                <span id="hintText">Drag screen to align &middot; Move pointer to steer Tilt</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Features -->
+        <section class="band" id="features">
+            <div class="container">
+                <div class="section-head">
+                    <div>
+                        <p class="section-kicker">Features</p>
+                        <h2 class="section-title">What Floorpaper does</h2>
+                    </div>
+                    <p class="section-sub">
+                        Controls for repeating tile layout, pixel-art sampling, animated GIFs, and Android live
+                        wallpapers.
+                    </p>
+                </div>
+
+                <div class="feature-grid">
+                    <article class="feature-cell">
+                        <span class="feature-icon" aria-hidden="true">
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                                <rect x="3" y="3" width="8" height="8" />
+                                <rect x="13" y="3" width="8" height="8" />
+                                <rect x="3" y="13" width="8" height="8" />
+                                <rect x="13" y="13" width="8" height="8" />
+                            </svg>
+                        </span>
+                        <h3>Tiling Layouts</h3>
+                        <p>Choose Grid, Brick, Half-drop, or Mirror tiling, scale from 1 to 40 columns across, rotate individual tiles in 45&deg; steps, and drag to align the pattern.</p>
+                    </article>
+
+                    <article class="feature-cell">
+                        <span class="feature-icon" aria-hidden="true">
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                                <circle cx="12" cy="12" r="9" />
+                                <path d="M12 7v5l3 3" />
+                            </svg>
+                        </span>
+                        <h3>Static &amp; Live Wallpapers</h3>
+                        <p>Apply a static image to Home, Lock, or Both screens, or run Floorpaper's live wallpaper with None, Tilt, 8-way Drift, Gravity, and optional home-screen swipe shift.</p>
+                    </article>
+
+                    <article class="feature-cell">
+                        <span class="feature-icon" aria-hidden="true">
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                                <polygon points="6 4 20 12 6 20 6 4" />
+                            </svg>
+                        </span>
+                        <h3>Animated GIFs &amp; Frame Freeze</h3>
+                        <p>Play looping GIF tiles at 0.25&times;&ndash;2.0&times; speed, or freeze on a specific frame to export as a static image or use with live motion.</p>
+                    </article>
+
+                    <article class="feature-cell">
+                        <span class="feature-icon" aria-hidden="true">
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                                <path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z" />
+                            </svg>
+                        </span>
+                        <h3>Crisp Pixel Sampling</h3>
+                        <p>Toggle nearest-neighbor filtering to keep small pixel-art and monochrome tiles sharp without bilinear blur. Enabled automatically for small tiles.</p>
+                    </article>
+
+                    <article class="feature-cell">
+                        <span class="feature-icon" aria-hidden="true">
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                                <circle cx="12" cy="12" r="8" />
+                                <path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor" />
+                            </svg>
+                        </span>
+                        <h3>Transparency Colors</h3>
+                        <p>For tiles with transparency, customize the background color and foreground tint using HSV, HEX, or RGB inputs, tile-extracted palettes, and recent colors.</p>
+                    </article>
+
+                    <article class="feature-cell">
+                        <span class="feature-icon" aria-hidden="true">
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                                <path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+                            </svg>
+                        </span>
+                        <h3>Import, Save &amp; Share</h3>
+                        <p>Import your own PNG, JPG, WebP, or GIF files via Android's system picker, save rendered wallpapers to your Gallery, or share them directly.</p>
+                    </article>
+                </div>
+            </div>
+        </section>
+
+        <!-- Tile Archive -->
+        <section class="archive-band" id="archive">
+            <div class="container">
+                <div class="section-head">
+                    <div>
+                        <p class="section-kicker">Tile Archive</p>
+                        <h2 class="section-title">4,815 tiles in 16 categories</h2>
+                    </div>
+                    <p class="section-sub">
+                        Starter tiles are bundled in the app. Additional tiles and category packs can be previewed and
+                        downloaded on demand from the public GitHub archive.
+                    </p>
+                </div>
+
+                <div class="pack-grid" aria-label="Tile archive categories">
+                    <div class="pack-item"><span class="pack-name">Icons</span><span class="pack-count">1,346</span></div>
+                    <div class="pack-item"><span class="pack-name">Monochrome</span><span class="pack-count">750</span></div>
+                    <div class="pack-item"><span class="pack-name">Texture</span><span class="pack-count">618</span></div>
+                    <div class="pack-item"><span class="pack-name">Wallpapers</span><span class="pack-count">512</span></div>
+                    <div class="pack-item"><span class="pack-name">Abstract</span><span class="pack-count">302</span></div>
+                    <div class="pack-item"><span class="pack-name">Geometry</span><span class="pack-count">245</span></div>
+                    <div class="pack-item"><span class="pack-name">Anime</span><span class="pack-count">211</span></div>
+                    <div class="pack-item"><span class="pack-name">Floral</span><span class="pack-count">179</span></div>
+                    <div class="pack-item"><span class="pack-name">Nature</span><span class="pack-count">122</span></div>
+                    <div class="pack-item"><span class="pack-name">Weave</span><span class="pack-count">119</span></div>
+                    <div class="pack-item"><span class="pack-name">Objects</span><span class="pack-count">99</span></div>
+                    <div class="pack-item"><span class="pack-name">Architecture</span><span class="pack-count">81</span></div>
+                    <div class="pack-item"><span class="pack-name">Dots</span><span class="pack-count">63</span></div>
+                    <div class="pack-item"><span class="pack-name">3D</span><span class="pack-count">59</span></div>
+                    <div class="pack-item"><span class="pack-name">Space</span><span class="pack-count">56</span></div>
+                    <div class="pack-item highlight"><span class="pack-name">Animated</span><span class="pack-count">53</span></div>
+                </div>
+
+                <div class="archive-footer">
+                    <span>Downloaded tiles are stored locally on your device for offline use.</span>
+                    <a class="archive-link" href="https://github.com/abelgeorgeantony/tiles-archive" target="_blank" rel="noopener noreferrer">
+                        github.com/abelgeorgeantony/tiles-archive &rarr;
+                    </a>
+                </div>
+            </div>
+        </section>
+
+        <!-- Details & Download -->
+        <section class="band">
+            <div class="container details-grid">
+                <div>
+                    <p class="section-kicker">Details</p>
+                    <h2 class="section-title">Privacy &amp; technical notes</h2>
+                    <ul class="spec-list">
+                        <li>
+                            <span class="spec-key">Privacy</span>
+                            <span class="spec-val">No accounts, ads, analytics, or telemetry. See the <a href="./privacy_policy/">Privacy Policy</a>.</span>
+                        </li>
+                        <li>
+                            <span class="spec-key">Sensors</span>
+                            <span class="spec-val">Orientation sensors are used only for Tilt and Gravity live modes, processed in memory on-device, and stopped when the screen is off or Battery Saver is active.</span>
+                        </li>
+                        <li>
+                            <span class="spec-key">Live Engine</span>
+                            <span class="spec-val">Native Android <code>WallpaperService</code> using <code>BitmapShader</code> hardware canvas rendering with software canvas fallback.</span>
+                        </li>
+                        <li>
+                            <span class="spec-key">Developer</span>
+                            <span class="spec-val">Built and maintained independently by Abel George Antony. Source code is hosted publicly on GitHub.</span>
+                        </li>
+                    </ul>
+                </div>
+
+                <aside class="install-box">
+                    <h3>Download</h3>
+                    <p>Available on Google Play for Android 7.0 (API 24) and newer. Source code is available on GitHub.</p>
+                    <div class="install-actions">
+                        <a class="btn btn-primary" href="https://play.google.com/store/apps/details?id=com.abelgeorgeantony.floorpaper" target="_blank" rel="noopener noreferrer">
+                            Get on Google Play
+                        </a>
+                        <a class="btn btn-secondary" href="https://github.com/abelgeorgeantony/floorpaper_flutter" target="_blank" rel="noopener noreferrer">
+                            Source on GitHub
+                        </a>
+                    </div>
+                    <div class="install-meta">
+                        <span>Android 7.0+ (API 24)</span>
+                        <span>com.abelgeorgeantony.floorpaper</span>
+                    </div>
+                </aside>
+            </div>
+        </section>
+    </main>
+
+    <footer class="site-footer">
+        <div class="container footer-inner">
+            <div>&copy; 2026 Abel George Antony &middot; Floorpaper</div>
+            <div class="footer-links">
+                <a href="https://play.google.com/store/apps/details?id=com.abelgeorgeantony.floorpaper" target="_blank" rel="noopener noreferrer">Google Play</a>
+                <a href="https://github.com/abelgeorgeantony/floorpaper_flutter" target="_blank" rel="noopener noreferrer">GitHub</a>
+                <a href="https://github.com/abelgeorgeantony/tiles-archive" target="_blank" rel="noopener noreferrer">Tile Archive</a>
+                <a href="./privacy_policy/">Privacy Policy</a>
+                <a href="mailto:social.abelgeorgeantony@gmail.com">social.abelgeorgeantony@gmail.com</a>
+            </div>
+        </div>
+    </footer>
+
+    <script>
+        (() => {
+            const canvas = document.getElementById('tileCanvas');
+            const ctx = canvas.getContext('2d');
+            const screenEl = document.getElementById('phoneScreen');
+            const consoleEl = document.getElementById('studioConsole');
+            const motionHud = document.getElementById('motionHud');
+            const sizeSlider = document.getElementById('sizeSlider');
+            const sizeVal = document.getElementById('sizeVal');
+            const rotVal = document.getElementById('rotVal');
+            const hintText = document.getElementById('hintText');
+            const toggleHudBtn = document.getElementById('toggleHudBtn');
+            const resetBtn = document.getElementById('resetBtn');
+            const clockTimeEl = document.getElementById('clockTime');
+            const clockDateEl = document.getElementById('clockDate');
+
+            const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+            const state = {
+                tile: 'tsugite',
+                pattern: 'grid',
+                motion: reducedMotion ? 'none' : 'tilt',
+                columns: 6,
+                rotation: 0,
+                offsetX: 0,
+                offsetY: 0,
+                pointerX: 0,
+                pointerY: 0,
+                tiltX: 0,
+                tiltY: 0,
+                velX: 0,
+                velY: 0,
+                driftX: 0,
+                driftY: 0,
+                pixelFrame: 0,
+                pixelAccum: 0,
+                dragging: false,
+                touchSteering: false,
+                lastDragX: 0,
+                lastDragY: 0,
+                cleanView: false
+            };
+
+            // ── Live Local Clock on Phone Overlay ──────────────────────
+            function updateClock() {
+                const now = new Date();
+                const hh = String(now.getHours()).padStart(2, '0');
+                const mm = String(now.getMinutes()).padStart(2, '0');
+                clockTimeEl.textContent = `${hh}:${mm}`;
+                clockDateEl.textContent = now.toLocaleDateString(undefined, {
+                    weekday: 'short',
+                    month: 'short',
+                    day: 'numeric'
+                });
+            }
+            updateClock();
+            setInterval(updateClock, 30000);
+
+            // ── Procedural Tile Generators ─────────────────────────────
+            function makeCanvas(w, h) {
+                const c = document.createElement('canvas');
+                c.width = w;
+                c.height = h;
+                return c;
+            }
+
+            const CHARCOAL_PTS = [
+                [24, 24], [862.03, 24], [862.03, 238.27], [674.04, 238.27],
+                [674.04, 380.73], [541.31, 380.73], [623.56, 523.20], [527.25, 523.20],
+                [486.61, 452.80], [334.87, 452.80], [417.12, 595.27], [301.96, 595.27],
+                [301.96, 737.73], [24, 737.73]
+            ];
+
+            const VERMILION_PTS = [
+                [976, 976], [137.97, 976], [137.97, 761.73], [325.96, 761.73],
+                [325.96, 619.27], [458.69, 619.27], [376.44, 476.80], [472.75, 476.80],
+                [513.39, 547.20], [665.13, 547.20], [582.88, 404.73], [698.04, 404.73],
+                [698.04, 262.27], [976, 262.27]
+            ];
+
+            function buildTsugiteTile(size) {
+                const c = makeCanvas(size, size);
+                const g = c.getContext('2d');
+                const s = size / 1000;
+                g.fillStyle = '#F3F0E8';
+                g.fillRect(0, 0, size, size);
+
+                const drawPoly = (pts, color) => {
+                    g.fillStyle = color;
+                    g.beginPath();
+                    pts.forEach(([x, y], i) => {
+                        const px = (500 + (x - 500) * 0.84) * s;
+                        const py = (500 + (y - 500) * 0.84) * s;
+                        if (i === 0) g.moveTo(px, py);
+                        else g.lineTo(px, py);
+                    });
+                    g.closePath();
+                    g.fill();
+                };
+
+                drawPoly(CHARCOAL_PTS, '#141514');
+                drawPoly(VERMILION_PTS, '#D94322');
+                return c;
+            }
+
+            function buildArcsTile(size) {
+                // Seamless Truchet-style interlocking arcs: all corner arcs share radius size/2
+                const c = makeCanvas(size, size);
+                const g = c.getContext('2d');
+                g.fillStyle = '#191B1A';
+                g.fillRect(0, 0, size, size);
+
+                const h = size / 2;
+                // Secondary diagonal red lattice (meets midpoints seamlessly)
+                g.lineWidth = size * 0.06;
+                g.strokeStyle = '#D94322';
+                g.beginPath();
+                g.arc(size, 0, h, Math.PI / 2, Math.PI);
+                g.stroke();
+                g.beginPath();
+                g.arc(0, size, h, Math.PI * 1.5, Math.PI * 2);
+                g.stroke();
+
+                // Primary chalk arcs crossing cleanly on top
+                g.lineWidth = size * 0.11;
+                g.strokeStyle = '#F3F0E8';
+                g.beginPath();
+                g.arc(0, 0, h, 0, Math.PI / 2);
+                g.stroke();
+                g.beginPath();
+                g.arc(size, size, h, Math.PI, Math.PI * 1.5);
+                g.stroke();
+
+                g.fillStyle = '#D94322';
+                g.beginPath();
+                g.arc(h, h, size * 0.075, 0, Math.PI * 2);
+                g.fill();
+                return c;
+            }
+
+            function buildWaveTile(size) {
+                const c = makeCanvas(size, size);
+                const g = c.getContext('2d');
+                g.fillStyle = '#1D293B';
+                g.fillRect(0, 0, size, size);
+
+                const drawRings = (cx, cy) => {
+                    [0.45, 0.32, 0.19].forEach((r, idx) => {
+                        g.beginPath();
+                        g.arc(cx, cy, size * r, 0, Math.PI * 2);
+                        g.fillStyle = idx === 0 ? '#273852' : '#1D293B';
+                        g.fill();
+                        g.lineWidth = size * 0.04;
+                        g.strokeStyle = idx === 1 ? '#E6DEC8' : '#8AA3BE';
+                        g.stroke();
+                    });
+                };
+
+                drawRings(0, size);
+                drawRings(size, size);
+                drawRings(size / 2, size / 2);
+                drawRings(0, 0);
+                drawRings(size, 0);
+                return c;
+            }
+
+            function buildPixelFrames() {
+                const frames = [];
+                const n = 16;
+                for (let f = 0; f < 6; f++) {
+                    const c = makeCanvas(n, n);
+                    const g = c.getContext('2d');
+                    g.fillStyle = '#15181C';
+                    g.fillRect(0, 0, n, n);
+
+                    for (let y = 0; y < n; y++) {
+                        for (let x = 0; x < n; x++) {
+                            const d = (x + y + f * 2) % 8;
+                            if (d === 0 || d === 1) {
+                                g.fillStyle = '#2B333E';
+                                g.fillRect(x, y, 1, 1);
+                            }
+                            if ((x === 7 || x === 8) && (y === 7 || y === 8)) {
+                                g.fillStyle = f % 2 === 0 ? '#D94322' : '#F27D63';
+                                g.fillRect(x, y, 1, 1);
+                            }
+                        }
+                    }
+                    const phase = f % 6;
+                    const ring = [
+                        [7, 4], [8, 4], [11, 7], [11, 8],
+                        [7, 11], [8, 11], [4, 7], [4, 8]
+                    ];
+                    g.fillStyle = '#F3F0E8';
+                    ring.forEach(([rx, ry], idx) => {
+                        if ((idx + phase) % 2 === 0) g.fillRect(rx, ry, 1, 1);
+                    });
+                    g.fillStyle = '#536275';
+                    g.fillRect(0, 0, 2, 2);
+                    g.fillRect(14, 14, 2, 2);
+                    g.fillRect(14, 0, 2, 2);
+                    g.fillRect(0, 14, 2, 2);
+                    frames.push(c);
+                }
+                return frames;
+            }
+
+            const baseTiles = {
+                tsugite: [buildTsugiteTile(160)],
+                ceramic: [buildArcsTile(160)],
+                wave: [buildWaveTile(160)],
+                pixel: buildPixelFrames()
+            };
+
+            // Individual-tile rotation matching Floorpaper's rotateTileImage (W*cos + H*sin bbox)
+            const rotatedCache = new Map();
+
+            function getRotatedTile(tileKey, frameIdx, degrees) {
+                const normDeg = ((degrees % 360) + 360) % 360;
+                const cacheKey = `${tileKey}:${frameIdx}:${normDeg}`;
+                if (rotatedCache.has(cacheKey)) return rotatedCache.get(cacheKey);
+
+                const src = baseTiles[tileKey][frameIdx];
+                if (normDeg === 0) {
+                    rotatedCache.set(cacheKey, src);
+                    return src;
+                }
+
+                const crisp = tileKey === 'pixel';
+                const rad = (normDeg * Math.PI) / 180;
+                const cosT = Math.abs(Math.cos(rad));
+                const sinT = Math.abs(Math.sin(rad));
+
+                // For crisp 16x16 pixel art at diagonal angles, upscale 4x first so pixels stay crisp
+                const upScale = (crisp && normDeg % 90 !== 0) ? 4 : 1;
+                const sw = src.width * upScale;
+                const sh = src.height * upScale;
+                const outW = Math.max(1, Math.round(sw * cosT + sh * sinT));
+                const outH = Math.max(1, Math.round(sw * sinT + sh * cosT));
+
+                const out = makeCanvas(outW, outH);
+                const g = out.getContext('2d');
+                g.imageSmoothingEnabled = !crisp;
+
+                g.translate(outW / 2, outH / 2);
+                g.rotate(rad);
+                const isDiag = normDeg % 90 !== 0;
+                const range = isDiag ? 2 : 0;
+                for (let oy = -range; oy <= range; oy++) {
+                    for (let ox = -range; ox <= range; ox++) {
+                        g.drawImage(src, ox * sw - sw / 2, oy * sh - sh / 2, sw, sh);
+                    }
+                }
+                rotatedCache.set(cacheKey, out);
+                return out;
+            }
+
+            // Paint tile swatch thumbnails
+            document.querySelectorAll('#tilePicker .tile-swatch').forEach((btn) => {
+                const key = btn.dataset.tile;
+                const thumb = btn.querySelector('canvas');
+                const tg = thumb.getContext('2d');
+                tg.imageSmoothingEnabled = key !== 'pixel';
+                tg.drawImage(baseTiles[key][0], 0, 0, thumb.width, thumb.height);
+            });
+
+            // ── Canvas Sizing ──────────────────────────────────────────
+            let viewW = 246;
+            let viewH = 496;
+
+            function resizeCanvas() {
+                const rect = screenEl.getBoundingClientRect();
+                const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+                viewW = Math.max(1, rect.width);
+                viewH = Math.max(1, rect.height);
+                canvas.width = Math.round(viewW * dpr);
+                canvas.height = Math.round(viewH * dpr);
+                ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                renderFrame();
+            }
+
+            function wrap(v, period) {
+                if (period <= 0) return 0;
+                return ((v % period) + period) % period;
+            }
+
+            function renderFrame() {
+                const tileKey = state.tile;
+                const frameIdx = tileKey === 'pixel' ? state.pixelFrame : 0;
+                const tileImg = getRotatedTile(tileKey, frameIdx, state.rotation);
+                const crisp = tileKey === 'pixel';
+
+                const cellW = viewW / state.columns;
+                const cellH = cellW * (tileImg.height / tileImg.width);
+                const pattern = state.pattern;
+
+                const periodX = (pattern === 'mirror' || pattern === 'halfDrop') ? cellW * 2 : cellW;
+                const periodY = (pattern === 'mirror' || pattern === 'brick') ? cellH * 2 : cellH;
+
+                let tx = state.offsetX * cellW;
+                let ty = state.offsetY * cellH;
+
+                if (state.motion === 'tilt') {
+                    const maxShift = viewW * 0.085;
+                    tx += state.tiltX * maxShift;
+                    ty += state.tiltY * maxShift;
+                } else if (state.motion === 'drift' || state.motion === 'gravity') {
+                    tx += state.driftX * cellW;
+                    ty += state.driftY * cellH;
+                }
+
+                const shiftX = wrap(tx, periodX);
+                const shiftY = wrap(ty, periodY);
+
+                ctx.clearRect(0, 0, viewW, viewH);
+                ctx.imageSmoothingEnabled = !crisp;
+
+                const startCol = -2;
+                const endCol = Math.ceil(viewW / cellW) + 3;
+                const startRow = -2;
+                const endRow = Math.ceil(viewH / cellH) + 3;
+
+                for (let row = startRow; row <= endRow; row++) {
+                    const rowShift = (pattern === 'brick' && (((row % 2) + 2) % 2 === 1)) ? cellW * 0.5 : 0;
+                    for (let col = startCol; col <= endCol; col++) {
+                        const colShift = (pattern === 'halfDrop' && (((col % 2) + 2) % 2 === 1)) ? cellH * 0.5 : 0;
+                        const x = col * cellW + shiftX - periodX + rowShift;
+                        const y = row * cellH + shiftY - periodY + colShift;
+
+                        if (x + cellW < -1 || x > viewW + 1 || y + cellH < -1 || y > viewH + 1) continue;
+
+                        const x0 = Math.floor(x);
+                        const y0 = Math.floor(y);
+                        const w = Math.floor(x + cellW) - x0;
+                        const h = Math.floor(y + cellH) - y0;
+                        if (w <= 0 || h <= 0) continue;
+
+                        if (pattern === 'mirror') {
+                            const flipX = ((col % 2) + 2) % 2 === 1;
+                            const flipY = ((row % 2) + 2) % 2 === 1;
+                            ctx.save();
+                            ctx.translate(x0 + (flipX ? w : 0), y0 + (flipY ? h : 0));
+                            ctx.scale(flipX ? -1 : 1, flipY ? -1 : 1);
+                            ctx.drawImage(tileImg, 0, 0, w, h);
+                            ctx.restore();
+                        } else {
+                            ctx.drawImage(tileImg, x0, y0, w, h);
+                        }
+                    }
+                }
+
+                // Gravity deadzone + vector HUD ring
+                if (state.motion === 'gravity' && !state.cleanView) {
+                    const cx = viewW / 2;
+                    const cy = viewH * 0.56;
+                    const R = 34;
+                    ctx.save();
+                    ctx.fillStyle = 'rgba(20, 21, 20, 0.28)';
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, R, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+                    ctx.lineWidth = 1.25;
+                    ctx.stroke();
+
+                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, R * 0.20, 0, Math.PI * 2);
+                    ctx.stroke();
+
+                    const dx = state.pointerX * R;
+                    const dy = state.pointerY * R;
+                    ctx.strokeStyle = '#D94322';
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.moveTo(cx, cy);
+                    ctx.lineTo(cx + dx, cy + dy);
+                    ctx.stroke();
+
+                    ctx.fillStyle = '#D94322';
+                    ctx.beginPath();
+                    ctx.arc(cx + dx, cy + dy, 3.8, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.restore();
+                }
+            }
+
+            // ── On-Demand Animation Loop (idles when static) ───────────
+            let rafId = 0;
+            let lastTime = 0;
+
+            function needsAnimation() {
+                if (document.hidden) return false;
+                if (state.tile === 'pixel' && !reducedMotion) return true;
+                if (state.motion === 'drift') return true;
+                if (state.motion === 'tilt') {
+                    return Math.hypot(state.pointerX - state.tiltX, state.pointerY - state.tiltY) > 0.001;
+                }
+                if (state.motion === 'gravity') {
+                    return Math.hypot(state.pointerX, state.pointerY) > 0.20 ||
+                        Math.hypot(state.velX, state.velY) > 0.002;
+                }
+                return false;
+            }
+
+            function ensureLoop() {
+                if (!rafId) {
+                    lastTime = performance.now();
+                    rafId = requestAnimationFrame(tick);
+                }
+            }
+
+            function tick(now) {
+                rafId = 0;
+                const dt = Math.min((now - lastTime) / 1000, 0.05);
+                lastTime = now;
+
+                if (!document.hidden) {
+                    if (state.tile === 'pixel' && !reducedMotion) {
+                        state.pixelAccum += dt;
+                        if (state.pixelAccum >= 0.22) {
+                            state.pixelAccum -= 0.22;
+                            state.pixelFrame = (state.pixelFrame + 1) % baseTiles.pixel.length;
+                        }
+                    }
+
+                    if (state.motion === 'tilt') {
+                        const k = 1 - Math.exp(-dt / 0.08);
+                        state.tiltX += (state.pointerX - state.tiltX) * k;
+                        state.tiltY += (state.pointerY - state.tiltY) * k;
+                    } else if (state.motion === 'drift') {
+                        const speed = 0.35;
+                        const angle = Math.PI * 0.25;
+                        state.driftX = wrap(state.driftX + Math.cos(angle) * speed * dt, 2);
+                        state.driftY = wrap(state.driftY + Math.sin(angle) * speed * dt, 2);
+                    } else if (state.motion === 'gravity') {
+                        const r = Math.hypot(state.pointerX, state.pointerY);
+                        const deadzone = 0.20;
+                        let targetVx = 0;
+                        let targetVy = 0;
+                        if (r > deadzone) {
+                            const t = Math.min(1, (r - deadzone) / (1 - deadzone));
+                            const mag = t * t * (3 - 2 * t) * 0.85;
+                            targetVx = (state.pointerX / r) * mag;
+                            targetVy = (state.pointerY / r) * mag;
+                        }
+                        const damp = 1 - Math.exp(-dt / 0.18);
+                        state.velX += (targetVx - state.velX) * damp;
+                        state.velY += (targetVy - state.velY) * damp;
+                        if (Math.hypot(state.velX, state.velY) < 0.001 && targetVx === 0 && targetVy === 0) {
+                            state.velX = 0;
+                            state.velY = 0;
+                        }
+                        state.driftX = wrap(state.driftX + state.velX * dt, 2);
+                        state.driftY = wrap(state.driftY + state.velY * dt, 2);
+                    }
+
+                    renderFrame();
+                }
+
+                if (needsAnimation()) {
+                    rafId = requestAnimationFrame(tick);
+                }
+            }
+
+            document.addEventListener('visibilitychange', () => {
+                if (!document.hidden && needsAnimation()) ensureLoop();
+            });
+
+            window.addEventListener('resize', resizeCanvas);
+
+            // ── Pointer & Touch Interactions ───────────────────────────
+            function setPointerFromClient(clientX, clientY, radiusX, radiusY) {
+                const rect = screenEl.getBoundingClientRect();
+                const cx = rect.left + rect.width / 2;
+                const cy = rect.top + rect.height / 2;
+                state.pointerX = Math.max(-1, Math.min(1, (clientX - cx) / radiusX));
+                state.pointerY = Math.max(-1, Math.min(1, (clientY - cy) / radiusY));
+                if (state.motion === 'tilt' || state.motion === 'gravity') {
+                    renderFrame();
+                    ensureLoop();
+                }
+            }
+
+            const heroSection = document.getElementById('preview');
+            heroSection.addEventListener('pointermove', (e) => {
+                if (e.pointerType !== 'mouse' || state.dragging) return;
+                if (consoleEl.contains(e.target)) return;
+                setPointerFromClient(e.clientX, e.clientY, 220, 250);
+            });
+
+            heroSection.addEventListener('pointerleave', (e) => {
+                if (e.pointerType !== 'mouse') return;
+                state.pointerX = 0;
+                state.pointerY = 0;
+                if (state.motion === 'tilt' || state.motion === 'gravity') ensureLoop();
+            });
+
+            screenEl.addEventListener('pointerdown', (e) => {
+                if (state.motion === 'gravity') {
+                    state.touchSteering = true;
+                    screenEl.setPointerCapture(e.pointerId);
+                    setPointerFromClient(e.clientX, e.clientY, 95, 110);
+                    return;
+                }
+                if (state.motion === 'drift') return;
+                state.dragging = true;
+                state.lastDragX = e.clientX;
+                state.lastDragY = e.clientY;
+                screenEl.classList.add('is-dragging');
+                screenEl.setPointerCapture(e.pointerId);
+            });
+
+            screenEl.addEventListener('pointermove', (e) => {
+                if (state.touchSteering) {
+                    setPointerFromClient(e.clientX, e.clientY, 95, 110);
+                    return;
+                }
+                if (!state.dragging) return;
+                const cellW = viewW / state.columns;
+                const dx = e.clientX - state.lastDragX;
+                const dy = e.clientY - state.lastDragY;
+                state.lastDragX = e.clientX;
+                state.lastDragY = e.clientY;
+                state.offsetX = wrap(state.offsetX + dx / cellW + 0.5, 1) - 0.5;
+                state.offsetY = wrap(state.offsetY + dy / cellW + 0.5, 1) - 0.5;
+                renderFrame();
+            });
+
+            const endPointer = () => {
+                if (state.touchSteering) {
+                    state.touchSteering = false;
+                    state.pointerX = 0;
+                    state.pointerY = 0;
+                    ensureLoop();
+                }
+                state.dragging = false;
+                screenEl.classList.remove('is-dragging');
+            };
+            screenEl.addEventListener('pointerup', endPointer);
+            screenEl.addEventListener('pointercancel', endPointer);
+
+            // ── UI Controls ────────────────────────────────────────────
+            function updateMotionUI() {
+                const labels = {
+                    none: 'Drag screen to align pattern',
+                    tilt: 'Drag screen to align · Move pointer to steer Tilt',
+                    drift: 'Live Drift active · Steady diagonal flow',
+                    gravity: 'Move pointer or drag on screen to steer Gravity'
+                };
+                hintText.textContent = labels[state.motion];
+                screenEl.classList.toggle('mode-flow', state.motion === 'drift');
+                screenEl.classList.toggle('mode-gravity', state.motion === 'gravity');
+
+                if (state.motion === 'none') {
+                    motionHud.classList.remove('visible');
+                } else {
+                    motionHud.textContent = state.motion;
+                    motionHud.classList.add('visible');
+                }
+
+                document.querySelectorAll('#motionPicker .seg-btn').forEach((b) => {
+                    b.setAttribute('aria-pressed', String(b.dataset.motion === state.motion));
+                });
+
+                renderFrame();
+                if (needsAnimation()) ensureLoop();
+            }
+
+            document.querySelectorAll('#tilePicker .tile-swatch').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    state.tile = btn.dataset.tile;
+                    document.querySelectorAll('#tilePicker .tile-swatch').forEach((b) => {
+                        b.setAttribute('aria-pressed', String(b === btn));
+                    });
+                    renderFrame();
+                    if (needsAnimation()) ensureLoop();
+                });
+            });
+
+            document.querySelectorAll('#patternPicker .seg-btn').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    state.pattern = btn.dataset.pattern;
+                    document.querySelectorAll('#patternPicker .seg-btn').forEach((b) => {
+                        b.setAttribute('aria-pressed', String(b === btn));
+                    });
+                    renderFrame();
+                });
+            });
+
+            document.querySelectorAll('#motionPicker .seg-btn').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    state.motion = btn.dataset.motion;
+                    state.velX = 0;
+                    state.velY = 0;
+                    state.pointerX = 0;
+                    state.pointerY = 0;
+                    updateMotionUI();
+                });
+            });
+
+            sizeSlider.addEventListener('input', () => {
+                state.columns = 15 - Number(sizeSlider.value);
+                sizeVal.textContent = `${state.columns} col`;
+                renderFrame();
+            });
+
+            document.getElementById('rotLeft').addEventListener('click', () => {
+                state.rotation = (state.rotation + 315) % 360;
+                rotVal.textContent = `${state.rotation}\u00B0`;
+                renderFrame();
+            });
+
+            document.getElementById('rotRight').addEventListener('click', () => {
+                state.rotation = (state.rotation + 45) % 360;
+                rotVal.textContent = `${state.rotation}\u00B0`;
+                renderFrame();
+            });
+
+            resetBtn.addEventListener('click', () => {
+                state.columns = 6;
+                state.rotation = 0;
+                state.offsetX = 0;
+                state.offsetY = 0;
+                state.driftX = 0;
+                state.driftY = 0;
+                state.velX = 0;
+                state.velY = 0;
+                sizeSlider.value = '9';
+                sizeVal.textContent = '6 col';
+                rotVal.textContent = '0\u00B0';
+                renderFrame();
+            });
+
+            toggleHudBtn.addEventListener('click', () => {
+                state.cleanView = !state.cleanView;
+                screenEl.classList.toggle('clean-view', state.cleanView);
+                toggleHudBtn.setAttribute('aria-pressed', String(state.cleanView));
+                toggleHudBtn.textContent = state.cleanView ? 'Show UI' : 'Hide UI';
+                renderFrame();
+            });
+
+            resizeCanvas();
+            updateMotionUI();
+        })();
+    </script>
+</body>
+
+</html>
