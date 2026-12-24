@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1000" height="1000" role="img" aria-label="Floorpaper Tsugite Offset Join Logo">
+  <title>Floorpaper — Tsugite (The Offset Join)</title>
+  <rect id="background" width="1000" height="1000" fill="#F3F0E8"/>
+  <g id="logo-mark">
+    <polygon id="block-charcoal" fill="#141514" points="24.00,24.00 862.03,24.00 862.03,238.27 674.04,238.27 674.04,380.73 541.31,380.73 623.56,523.20 527.25,523.20 486.61,452.80 334.87,452.80 417.12,595.27 301.96,595.27 301.96,737.73 24.00,737.73"/>
+    <polygon id="block-vermilion" fill="#D94322" points="976.00,976.00 137.97,976.00 137.97,761.73 325.96,761.73 325.96,619.27 458.69,619.27 376.44,476.80 472.75,476.80 513.39,547.20 665.13,547.20 582.88,404.73 698.04,404.73 698.04,262.27 976.00,262.27"/>
+  </g>
+</svg>

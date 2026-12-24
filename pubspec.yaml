@@ -43,13 +43,14 @@ dev_dependencies:
 # following page: https://dart.dev/tools/pub/pubspec
 
 flutter_launcher_icons:
-  android: "launcher_icon"
+  android: true
   ios: true
-  image_path: "assets/icons/floorpaper_icon_F_1024x1024.png"
-  adaptive_icon_background: "#FFFFFF" # Or use a hex color like "#FFFFFF"
-  adaptive_icon_foreground: "assets/icons/floorpaper_icon_F_circle_1024x1024_foreground.png"
-  min_sdk_android: 21 # Required config for Android
-  remove_alpha_ios: true # Helps avoid Apple App Store review rejection due to transparent pixels
+  image_path: "assets/icons/floorpaper_icon_1024x1024.png"
+  adaptive_icon_background: "#F3F0E8"
+  adaptive_icon_foreground: "assets/icons/floorpaper_icon_foreground_1024x1024.png"
+  adaptive_icon_monochrome: "assets/icons/floorpaper_icon_monochrome_1024x1024.png"
+  min_sdk_android: 24
+  remove_alpha_ios: true
 
 
 # The following section is specific to Flutter packages.
