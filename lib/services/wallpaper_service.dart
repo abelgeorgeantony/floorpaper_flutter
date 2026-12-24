@@ -92,7 +92,7 @@ class WallpaperService {
     bool crispPixels = false,
     TilePatternMode patternMode = TilePatternMode.grid,
     int? tintColor,
-    MovementMode movementMode = MovementMode.still,
+    MovementMode movementMode = MovementMode.none,
     double tiltDepth = CurrentWallpaper.defaultTiltDepth,
     double flowSpeed = CurrentWallpaper.defaultDriftSpeed,
     int driftAngle = 0,

@@ -21,6 +21,7 @@ import '../services/download_manager.dart';
 import '../services/tiler.dart';
 import '../services/wallpaper_service.dart';
 import '../utils/image_utils.dart';
+import 'theme/app_theme.dart';
 import 'widgets/background_color_picker.dart';
 
 class TilePreviewScreen extends StatefulWidget {
@@ -36,11 +37,11 @@ class TilePreviewScreen extends StatefulWidget {
   /// color so we don't override the user's choice with an auto-suggestion.
   final Color? initialBackgroundColor;
 
-  /// Previously-saved pattern alignment. Fraction of a tile, range [-0.5, 0.5].
+  /// Previously-saved pattern alignment. Fraction of a tile, range [-0.5, 0.5).
   final double? initialOffsetX;
   final double? initialOffsetY;
 
-  /// Previously-saved tile rotation in whole degrees, range [-180, 180].
+  /// Previously-saved tile rotation in whole degrees (normalized to 0..315 in 45° steps).
   final int? initialRotationDegrees;
 
   /// Previously-saved animation playback speed for live wallpapers (0.25–2.0).
@@ -69,8 +70,8 @@ class TilePreviewScreen extends StatefulWidget {
   final bool initialIsLive;
 
   /// Non-null when this screen was opened to edit an already-applied
-  /// wallpaper. Shows an "Editing ..." badge in the top bar and a
-  /// prominent "Update target" button when editing a static target.
+  /// wallpaper. Shows target context in the top bar and tracks dirty state
+  /// against the saved configuration.
   final WallpaperTarget? editingTarget;
 
   const TilePreviewScreen({
@@ -104,14 +105,53 @@ class TilePreviewScreen extends StatefulWidget {
   State<TilePreviewScreen> createState() => _TilePreviewScreenState();
 }
 
+class _EditorSnapshot {
+  final int columns;
+  final TilePatternMode patternMode;
+  final int rotationDegrees;
+  final double offsetX;
+  final double offsetY;
+  final bool crispPixels;
+  final int backgroundColor;
+  final int? tintColor;
+  final bool outputLive;
+  final MovementMode movementMode;
+  final double tiltDepth;
+  final double driftFlowSpeed;
+  final double gravityFlowSpeed;
+  final int driftAngle;
+  final bool swipeShiftEnabled;
+  final bool tileAnimationEnabled;
+  final int frozenFrameIndex;
+  final double speed;
+
+  const _EditorSnapshot({
+    required this.columns,
+    required this.patternMode,
+    required this.rotationDegrees,
+    required this.offsetX,
+    required this.offsetY,
+    required this.crispPixels,
+    required this.backgroundColor,
+    required this.tintColor,
+    required this.outputLive,
+    required this.movementMode,
+    required this.tiltDepth,
+    required this.driftFlowSpeed,
+    required this.gravityFlowSpeed,
+    required this.driftAngle,
+    required this.swipeShiftEnabled,
+    required this.tileAnimationEnabled,
+    required this.frozenFrameIndex,
+    required this.speed,
+  });
+}
+
 class _TilePreviewScreenState extends State<TilePreviewScreen> {
   static const int _minColumns = 1;
   static const int _maxColumns = 40;
-  static const double _maxOffset = 0.5;
 
-  /// 8 divisions × 45° steps = 9 allowed angles: 0, ±45, ±90, ±135, ±180.
-  static const int _maxRotation = 180;
-  static const int _rotationDivisions = 8;
+  static const int _rotationStep = 45;
 
   static const double _minSpeed = 0.25;
   static const double _maxSpeed = 2.0;
@@ -128,9 +168,18 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
   static const double _gravityDampTauSec = 0.18;
   static const double _gravityVelocityEpsilon = 0.002;
 
-  static int _snapRotation(int degrees) =>
-      ((degrees.clamp(-_maxRotation, _maxRotation) / 45.0).round() * 45)
-          .clamp(-_maxRotation, _maxRotation);
+  /// Normalizes any angle (including legacy negative angles like -45°/-90°)
+  /// into wrapping 45° steps in `[0, 315]`.
+  static int _normalizeRotation(int degrees) {
+    final positive = ((degrees % 360) + 360) % 360;
+    return (((positive / _rotationStep).round() * _rotationStep) % 360);
+  }
+
+  /// Wraps a fractional tile offset continuously into `[-0.5, 0.5)`.
+  static double _wrapSignedOffset(double value) {
+    final wrapped = (((value + 0.5) % 1.0) + 1.0) % 1.0 - 0.5;
+    return wrapped.abs() < 0.0005 ? 0.0 : wrapped;
+  }
 
   static double _snapSpeed(double speed) =>
       ((speed.clamp(_minSpeed, _maxSpeed) / 0.25).round() * 0.25)
@@ -140,6 +189,9 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
   final CurrentWallpaperStore _currentWallpaperStore = CurrentWallpaperStore();
   final DownloadManager _downloadManager = DownloadManager.instance;
   final AppSettings _settings = AppSettings.instance;
+
+  final ScrollController _dockScrollController = ScrollController();
+  bool _dockCanScrollDown = false;
 
   Tile? _resolvedTile;
 
@@ -151,11 +203,12 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
   Timer? _motionTimer;
   double _speed = 1.0;
   bool _liveWallpaperActive = false;
+  bool _isActiveLiveTile = false;
 
   // Explicit Static vs Live output mode & unified motion state.
   bool _outputLive = false;
   bool _userTouchedOutputMode = false;
-  MovementMode _movementMode = MovementMode.still;
+  MovementMode _movementMode = MovementMode.none;
   double _tiltDepth = CurrentWallpaper.defaultTiltDepth;
   double _driftFlowSpeed = CurrentWallpaper.defaultDriftSpeed;
   double _gravityFlowSpeed = CurrentWallpaper.defaultGravitySpeed;
@@ -180,7 +233,10 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
 
   ScreenInfo? _screen;
   String? _error;
+
   String? _status;
+  bool _statusIsError = false;
+  Timer? _statusTimer;
 
   int _columns = 8;
   bool _crispPixels = false;
@@ -200,9 +256,22 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
   Timer? _prepareDebounce;
   int _prepareGeneration = 0;
 
+  // Initial config snapshot captured once `_load()` completes.
+  _EditorSnapshot? _initialSnapshot;
+  bool _bypassPopConfirm = false;
+
   bool _applying = false;
   bool _downloadingRemote = false;
+
+  // HUD visibility & transient hint timers.
   bool _hudHidden = false;
+  bool _showHiddenHudHint = false;
+  Timer? _hiddenHudHintTimer;
+
+  bool _motionHudDismissed = false;
+  bool _motionHudAutoFaded = false;
+  Timer? _motionHudFadeTimer;
+
   _EditorTab _activeTab = _EditorTab.layout;
 
   static const List<({int angle, String arrow, String label})>
@@ -225,6 +294,17 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
   bool get _isTileAnimatingNow =>
       _outputLive && _isAnimated && _tileAnimationEnabled;
 
+  bool get _isContinuousFlowActive =>
+      _outputLive &&
+      (_movementMode == MovementMode.drift ||
+          _movementMode == MovementMode.gravity);
+
+  bool get _canAct =>
+      !_applying &&
+      _sourceImage != null &&
+      _screen != null &&
+      _error == null;
+
   int get _clampedFrozenFrameIndex {
     if (_sourceFrames.isEmpty) return 0;
     return _frozenFrameIndex.clamp(0, _sourceFrames.length - 1);
@@ -243,9 +323,79 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
       : _driftFlowSpeed;
 
   bool get _hasOffset => _offsetX.abs() > 0.001 || _offsetY.abs() > 0.001;
-  int get _defaultColumns => widget.initialColumns ?? 8;
-  bool get _hasColumnsChanged => _columns != _defaultColumns;
-  bool get _hasSpeedChanged => (_speed - 1.0).abs() > 0.01;
+
+  int get _initialColumns => _initialSnapshot?.columns ?? widget.initialColumns ?? 8;
+  int get _initialRotation =>
+      _initialSnapshot?.rotationDegrees ??
+      _normalizeRotation(widget.initialRotationDegrees ?? 0);
+  double get _initialSpeed =>
+      _initialSnapshot?.speed ?? _snapSpeed(widget.initialSpeed ?? 1.0);
+  double get _initialTiltDepth =>
+      _initialSnapshot?.tiltDepth ?? CurrentWallpaper.defaultTiltDepth;
+  double get _initialDriftSpeed =>
+      _initialSnapshot?.driftFlowSpeed ?? CurrentWallpaper.defaultDriftSpeed;
+  double get _initialGravitySpeed =>
+      _initialSnapshot?.gravityFlowSpeed ??
+      CurrentWallpaper.defaultGravitySpeed;
+
+  bool get _hasColumnsChanged => _columns != _initialColumns;
+  bool get _hasRotationChanged => _rotationDegrees != _initialRotation;
+  bool get _hasSpeedChanged => (_speed - _initialSpeed).abs() > 0.01;
+  bool get _hasTiltDepthChanged =>
+      (_tiltDepth - _initialTiltDepth).abs() > 0.001;
+  bool get _hasDriftSpeedChanged =>
+      (_driftFlowSpeed - _initialDriftSpeed).abs() > 0.005;
+  bool get _hasGravitySpeedChanged =>
+      (_gravityFlowSpeed - _initialGravitySpeed).abs() > 0.005;
+
+  bool get _hasUnsavedChanges {
+    final init = _initialSnapshot;
+    if (init == null) return false;
+
+    if (_columns != init.columns) return true;
+    if (_patternMode != init.patternMode) return true;
+    if (_rotationDegrees != init.rotationDegrees) return true;
+    if ((_offsetX - init.offsetX).abs() > 0.001) return true;
+    if ((_offsetY - init.offsetY).abs() > 0.001) return true;
+    if (_crispPixels != init.crispPixels) return true;
+    if (_backgroundColor.toARGB32() != init.backgroundColor) return true;
+    if (_tintColor?.toARGB32() != init.tintColor) return true;
+    if (_outputLive != init.outputLive) return true;
+
+    if (_outputLive) {
+      if (_movementMode != init.movementMode) return true;
+      if (_swipeShiftEnabled != init.swipeShiftEnabled) return true;
+      if (_movementMode == MovementMode.tilt &&
+          (_tiltDepth - init.tiltDepth).abs() > 0.001) {
+        return true;
+      }
+      if (_movementMode == MovementMode.drift) {
+        if ((_driftFlowSpeed - init.driftFlowSpeed).abs() > 0.005) return true;
+        if (_driftAngle != init.driftAngle) return true;
+      }
+      if (_movementMode == MovementMode.gravity &&
+          (_gravityFlowSpeed - init.gravityFlowSpeed).abs() > 0.005) {
+        return true;
+      }
+    }
+
+    if (_isAnimated) {
+      if (_outputLive) {
+        if (_tileAnimationEnabled != init.tileAnimationEnabled) return true;
+        if (_tileAnimationEnabled && (_speed - init.speed).abs() > 0.01) {
+          return true;
+        }
+        if (!_tileAnimationEnabled &&
+            _clampedFrozenFrameIndex != init.frozenFrameIndex) {
+          return true;
+        }
+      } else {
+        if (_clampedFrozenFrameIndex != init.frozenFrameIndex) return true;
+      }
+    }
+
+    return false;
+  }
 
   ui.Image? get _currentSourceFrame {
     if (_sourceFrames.isEmpty) return _sourceImage;
@@ -259,23 +409,46 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     return _currentSourceFrame;
   }
 
+  _EditorSnapshot _captureSnapshot() => _EditorSnapshot(
+        columns: _columns,
+        patternMode: _patternMode,
+        rotationDegrees: _rotationDegrees,
+        offsetX: _offsetX,
+        offsetY: _offsetY,
+        crispPixels: _crispPixels,
+        backgroundColor: _backgroundColor.toARGB32(),
+        tintColor: _tintColor?.toARGB32(),
+        outputLive: _outputLive,
+        movementMode: _movementMode,
+        tiltDepth: _tiltDepth,
+        driftFlowSpeed: _driftFlowSpeed,
+        gravityFlowSpeed: _gravityFlowSpeed,
+        driftAngle: _driftAngle,
+        swipeShiftEnabled: _swipeShiftEnabled,
+        tileAnimationEnabled: _tileAnimationEnabled,
+        frozenFrameIndex: _clampedFrozenFrameIndex,
+        speed: _speed,
+      );
+
   @override
   void initState() {
     super.initState();
     _resolvedTile = widget.tile;
 
-    _columns = (widget.initialColumns ?? _columns).clamp(_minColumns, _maxColumns);
-    _offsetX = (widget.initialOffsetX ?? 0.0).clamp(-_maxOffset, _maxOffset);
-    _offsetY = (widget.initialOffsetY ?? 0.0).clamp(-_maxOffset, _maxOffset);
-    _rotationDegrees = _snapRotation(widget.initialRotationDegrees ?? 0);
+    _columns =
+        (widget.initialColumns ?? _columns).clamp(_minColumns, _maxColumns);
+    _offsetX = _wrapSignedOffset(widget.initialOffsetX ?? 0.0);
+    _offsetY = _wrapSignedOffset(widget.initialOffsetY ?? 0.0);
+    _rotationDegrees = _normalizeRotation(widget.initialRotationDegrees ?? 0);
     _speed = _snapSpeed(widget.initialSpeed ?? 1.0);
     _patternMode = widget.initialPatternMode ?? TilePatternMode.grid;
     _tintColor = widget.initialTintColor;
 
-    _movementMode = widget.initialMovementMode ?? MovementMode.still;
+    _movementMode = widget.initialMovementMode ?? MovementMode.none;
     _tiltDepth = (widget.initialTiltDepth ?? CurrentWallpaper.defaultTiltDepth)
         .clamp(_minTiltDepth, _maxTiltDepth);
-    if (_movementMode == MovementMode.drift && widget.initialFlowSpeed != null) {
+    if (_movementMode == MovementMode.drift &&
+        widget.initialFlowSpeed != null) {
       _driftFlowSpeed =
           widget.initialFlowSpeed!.clamp(_minDriftSpeed, _maxFlowSpeed);
     }
@@ -292,8 +465,8 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     _tileAnimationEnabled = widget.initialFrozenFrameIndex == null;
     _frozenFrameIndex = (widget.initialFrozenFrameIndex ?? 0).clamp(0, 100000);
 
-    final initialAnimHint =
-        (widget.tile?.isAnimated ?? false) || (widget.remoteTile?.animated ?? false);
+    final initialAnimHint = (widget.tile?.isAnimated ?? false) ||
+        (widget.remoteTile?.animated ?? false);
     if (widget.editingTarget != null) {
       _outputLive = widget.initialIsLive;
     } else {
@@ -316,6 +489,84 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
 
     _load();
+  }
+
+  void _scheduleDockScrollCheck() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_dockScrollController.hasClients) return;
+      final pos = _dockScrollController.position;
+      final canScroll =
+          pos.maxScrollExtent > 6 && pos.pixels < pos.maxScrollExtent - 6;
+      if (canScroll != _dockCanScrollDown) {
+        setState(() => _dockCanScrollDown = canScroll);
+      }
+    });
+  }
+
+  void _setStatus(String? message, {bool isError = false}) {
+    _statusTimer?.cancel();
+    if (!mounted) return;
+    setState(() {
+      _status = message;
+      _statusIsError = isError;
+    });
+    if (message != null && !isError) {
+      _statusTimer = Timer(const Duration(milliseconds: 3500), () {
+        if (mounted && _status == message) {
+          setState(() => _status = null);
+        }
+      });
+    }
+  }
+
+  void _clearStatus() {
+    if (_status == null) return;
+    _statusTimer?.cancel();
+    _status = null;
+    _statusIsError = false;
+  }
+
+  void _enterHiddenHud() {
+    _hiddenHudHintTimer?.cancel();
+    setState(() {
+      _hudHidden = true;
+      _showHiddenHudHint = true;
+    });
+    _hiddenHudHintTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted && _hudHidden) {
+        setState(() => _showHiddenHudHint = false);
+      }
+    });
+  }
+
+  void _exitHiddenHud() {
+    _hiddenHudHintTimer?.cancel();
+    if (!_hudHidden) return;
+    setState(() {
+      _hudHidden = false;
+      _showHiddenHudHint = false;
+    });
+  }
+
+  void _bumpMotionHudVisibility() {
+    _motionHudFadeTimer?.cancel();
+    if (_motionHudAutoFaded && mounted) {
+      setState(() => _motionHudAutoFaded = false);
+    }
+    // In Drift mode the direction arrow is static once chosen; fade it gently
+    // after 3.5s so it does not obstruct the center preview.
+    if (_activeTab == _EditorTab.motion &&
+        _outputLive &&
+        _movementMode == MovementMode.drift &&
+        !_motionHudDismissed) {
+      _motionHudFadeTimer = Timer(const Duration(milliseconds: 3500), () {
+        if (mounted &&
+            _activeTab == _EditorTab.motion &&
+            _movementMode == MovementMode.drift) {
+          setState(() => _motionHudAutoFaded = true);
+        }
+      });
+    }
   }
 
   void _syncPreviewMotion() {
@@ -401,6 +652,10 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
 
   @override
   void dispose() {
+    _dockScrollController.dispose();
+    _statusTimer?.cancel();
+    _hiddenHudHintTimer?.cancel();
+    _motionHudFadeTimer?.cancel();
     _tiltSub?.cancel();
     _tiltSub = null;
     _frameTimer?.cancel();
@@ -409,7 +664,6 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     _prepareGeneration++;
     _disposePrepared();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    // Restore default system orientation behavior without forcing upside-down.
     SystemChrome.setPreferredOrientations(const []);
     for (final img in _sourceFrames) {
       img.dispose();
@@ -420,6 +674,9 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
   }
 
   Future<void> _load() async {
+    if (_error != null && mounted) {
+      setState(() => _error = null);
+    }
     try {
       final AnimatedTileFrames decoded;
       if (_resolvedTile != null) {
@@ -427,7 +684,6 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
       } else {
         final rt = widget.remoteTile!;
         final cat = widget.remoteCatalog!;
-        // If already downloaded locally, load from disk.
         if (_downloadManager.isDownloaded(rt.id)) {
           final locals = await _downloadManager.repository.store.loadTiles();
           Tile? match;
@@ -460,11 +716,15 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
       final liveActiveFuture = _wallpaperService
           .isLiveWallpaperActive()
           .catchError((_) => false);
+      final currentHomeFuture = _currentWallpaperStore
+          .loadFor(WallpaperTarget.home)
+          .catchError((_) => null);
 
       final screen = await screenFuture;
       final hasTransparency = await transparencyFuture;
       final dominant = await dominantFuture;
       final liveActive = await liveActiveFuture;
+      final currentHome = await currentHomeFuture;
 
       if (!mounted) {
         decoded.dispose();
@@ -483,6 +743,10 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
         }
       }
 
+      final isActiveLiveTile = liveActive &&
+          currentHome?.isLive == true &&
+          currentHome?.tileId == _tileId;
+
       setState(() {
         _sourceFrames = decoded.frames;
         _frameDelays = decoded.delays;
@@ -496,6 +760,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
         _dominantColors = dominant;
         _backgroundColor = initialBg;
         _liveWallpaperActive = liveActive;
+        _isActiveLiveTile = isActiveLiveTile;
         if (!_userTouchedOutputMode) {
           if (widget.editingTarget != null) {
             _outputLive = widget.initialIsLive;
@@ -505,9 +770,11 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                 decoded.frames.length > 1;
           }
         }
+        _initialSnapshot = _captureSnapshot();
       });
 
       _syncPreviewMotion();
+      _scheduleDockScrollCheck();
 
       if (_rotationDegrees != 0 ||
           _patternMode == TilePatternMode.brick ||
@@ -567,8 +834,10 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
         final rad = _driftAngle * math.pi / 180.0;
         final step = _driftFlowSpeed * dt;
         setState(() {
-          _previewDriftX = _wrapOffset(_previewDriftX + math.cos(rad) * step, wrap);
-          _previewDriftY = _wrapOffset(_previewDriftY + math.sin(rad) * step, wrap);
+          _previewDriftX =
+              _wrapOffset(_previewDriftX + math.cos(rad) * step, wrap);
+          _previewDriftY =
+              _wrapOffset(_previewDriftY + math.sin(rad) * step, wrap);
         });
       } else if (_movementMode == MovementMode.gravity) {
         final gx = -_previewTiltX;
@@ -594,8 +863,10 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
         }
         if (_previewVelX != 0.0 || _previewVelY != 0.0) {
           setState(() {
-            _previewDriftX = _wrapOffset(_previewDriftX - _previewVelX * dt, wrap);
-            _previewDriftY = _wrapOffset(_previewDriftY - _previewVelY * dt, wrap);
+            _previewDriftX =
+                _wrapOffset(_previewDriftX - _previewVelX * dt, wrap);
+            _previewDriftY =
+                _wrapOffset(_previewDriftY - _previewVelY * dt, wrap);
           });
         }
       }
@@ -606,6 +877,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     if (_outputLive == live) return;
     HapticFeedback.selectionClick();
     setState(() {
+      _clearStatus();
       _userTouchedOutputMode = true;
       if (!live && _isAnimated && _tileAnimationEnabled) {
         _frozenFrameIndex = _frameIndex % _sourceFrames.length;
@@ -613,12 +885,15 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
       _outputLive = live;
     });
     _syncPreviewMotion();
+    _bumpMotionHudVisibility();
+    _scheduleDockScrollCheck();
   }
 
   void _setMovementMode(MovementMode mode) {
     if (_movementMode == mode) return;
     HapticFeedback.selectionClick();
     setState(() {
+      _clearStatus();
       _movementMode = mode;
       if (!_userTouchedSwipeShift) {
         _swipeShiftEnabled = mode == MovementMode.tilt;
@@ -631,12 +906,15 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
       _previewVelY = 0.0;
     });
     _syncPreviewMotion();
+    _bumpMotionHudVisibility();
+    _scheduleDockScrollCheck();
   }
 
   void _setTileAnimationEnabled(bool enabled) {
     if (_tileAnimationEnabled == enabled) return;
     HapticFeedback.selectionClick();
     setState(() {
+      _clearStatus();
       if (!enabled && _isAnimated) {
         _frozenFrameIndex = _frameIndex % _sourceFrames.length;
       } else if (enabled && _isAnimated) {
@@ -645,6 +923,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
       _tileAnimationEnabled = enabled;
     });
     _syncPreviewMotion();
+    _scheduleDockScrollCheck();
   }
 
   void _setFrozenFrameIndex(int index) {
@@ -652,6 +931,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     final clamped = index.clamp(0, _sourceFrames.length - 1);
     if (clamped == _clampedFrozenFrameIndex) return;
     setState(() {
+      _clearStatus();
       _frozenFrameIndex = clamped;
       _frameIndex = clamped;
     });
@@ -659,8 +939,8 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
 
   void _stepFrozenFrame(int delta) {
     if (_sourceFrames.isEmpty) return;
-    final next = (_clampedFrozenFrameIndex + delta)
-        .clamp(0, _sourceFrames.length - 1);
+    final next =
+        (_clampedFrozenFrameIndex + delta).clamp(0, _sourceFrames.length - 1);
     if (next == _clampedFrozenFrameIndex) return;
     HapticFeedback.selectionClick();
     _setFrozenFrameIndex(next);
@@ -669,14 +949,45 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
   void _onSpeedChanged(double value) {
     final snapped = _snapSpeed(value);
     if ((snapped - _speed).abs() < 0.001) return;
-    setState(() => _speed = snapped);
+    setState(() {
+      _clearStatus();
+      _speed = snapped;
+    });
     if (_isTileAnimatingNow) _scheduleNextFrame();
   }
 
   void _resetSpeed() {
     if (!_hasSpeedChanged) return;
     HapticFeedback.selectionClick();
-    _onSpeedChanged(1.0);
+    _onSpeedChanged(_initialSpeed);
+  }
+
+  void _resetTiltDepth() {
+    if (!_hasTiltDepthChanged) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _clearStatus();
+      _tiltDepth = _initialTiltDepth;
+    });
+  }
+
+  void _resetDriftSpeed() {
+    if (!_hasDriftSpeedChanged) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _clearStatus();
+      _driftFlowSpeed = _initialDriftSpeed;
+    });
+    _bumpMotionHudVisibility();
+  }
+
+  void _resetGravitySpeed() {
+    if (!_hasGravitySpeedChanged) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _clearStatus();
+      _gravityFlowSpeed = _initialGravitySpeed;
+    });
   }
 
   String _formatSpeed(double speed) {
@@ -687,39 +998,119 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
   void _onColumnsChanged(int value) {
     if (value < _minColumns || value > _maxColumns) return;
     if (value == _columns) return;
-    setState(() => _columns = value);
+    setState(() {
+      _clearStatus();
+      _columns = value;
+    });
   }
 
   void _resetColumns() {
     if (!_hasColumnsChanged) return;
     HapticFeedback.selectionClick();
-    _onColumnsChanged(_defaultColumns);
+    _onColumnsChanged(_initialColumns);
   }
 
   void _onBackgroundChanged(Color? color) {
     if (color == null) return;
     if (color.toARGB32() == _backgroundColor.toARGB32()) return;
-    HapticFeedback.selectionClick();
-    setState(() => _backgroundColor = color);
+    setState(() {
+      _clearStatus();
+      _backgroundColor = color;
+    });
   }
 
   void _onTintChanged(Color? color) {
     if (color?.toARGB32() == _tintColor?.toARGB32()) return;
-    HapticFeedback.selectionClick();
-    setState(() => _tintColor = color);
+    setState(() {
+      _clearStatus();
+      _tintColor = color;
+    });
   }
 
   void _onPatternModeChanged(TilePatternMode mode) {
     if (mode == _patternMode) return;
     HapticFeedback.selectionClick();
-    setState(() => _patternMode = mode);
+    setState(() {
+      _clearStatus();
+      _patternMode = mode;
+    });
     _schedulePreparedRebuild();
   }
 
+  void _resetAllChanges() {
+    final init = _initialSnapshot;
+    if (init == null || !_hasUnsavedChanges) return;
+    HapticFeedback.mediumImpact();
+    final needsPrepareRebuild = _rotationDegrees != init.rotationDegrees ||
+        _patternMode != init.patternMode;
+    setState(() {
+      _columns = init.columns;
+      _patternMode = init.patternMode;
+      _rotationDegrees = init.rotationDegrees;
+      _offsetX = init.offsetX;
+      _offsetY = init.offsetY;
+      _crispPixels = init.crispPixels;
+      _backgroundColor = Color(init.backgroundColor);
+      _tintColor = init.tintColor != null ? Color(init.tintColor!) : null;
+      _outputLive = init.outputLive;
+      _movementMode = init.movementMode;
+      _tiltDepth = init.tiltDepth;
+      _driftFlowSpeed = init.driftFlowSpeed;
+      _gravityFlowSpeed = init.gravityFlowSpeed;
+      _driftAngle = init.driftAngle;
+      _swipeShiftEnabled = init.swipeShiftEnabled;
+      _tileAnimationEnabled = init.tileAnimationEnabled;
+      _frozenFrameIndex = init.frozenFrameIndex;
+      _frameIndex = init.tileAnimationEnabled ? 0 : init.frozenFrameIndex;
+      _speed = init.speed;
+      _previewDriftX = 0.0;
+      _previewDriftY = 0.0;
+      _previewVelX = 0.0;
+      _previewVelY = 0.0;
+    });
+    _syncPreviewMotion();
+    if (needsPrepareRebuild) {
+      _schedulePreparedRebuild();
+    }
+    _scheduleDockScrollCheck();
+    _setStatus('Changes reset.');
+  }
+
+  Future<void> _confirmDiscardAndPop() async {
+    if (!_hasUnsavedChanges || _applying) {
+      if (mounted) Navigator.of(context).pop();
+      return;
+    }
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Discard changes?'),
+        content: const Text(
+          'You have unsaved wallpaper edits. Leaving now will discard them.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Keep editing'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
+    );
+    if (discard == true && mounted) {
+      setState(() => _bypassPopConfirm = true);
+      Navigator.of(context).pop();
+    }
+  }
+
   // ---------------------------------------------------------------------------
-  // Drag-to-align
+  // Drag-to-align (continuous wrapping in [-0.5, 0.5), paused during flow)
   // ---------------------------------------------------------------------------
   void _onPreviewDragUpdate(DragUpdateDetails details) {
+    if (_isContinuousFlowActive) return;
     final content = _sourceImage;
     if (content == null) return;
 
@@ -741,10 +1132,8 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
         _patternMode == TilePatternMode.brick ? rawDisplayH / 2.0 : rawDisplayH;
     if (cellDisplayW <= 0 || cellDisplayH <= 0) return;
 
-    final nextX = (_offsetX - details.delta.dx / cellDisplayW)
-        .clamp(-_maxOffset, _maxOffset);
-    final nextY = (_offsetY - details.delta.dy / cellDisplayH)
-        .clamp(-_maxOffset, _maxOffset);
+    final nextX = _wrapSignedOffset(_offsetX - details.delta.dx / cellDisplayW);
+    final nextY = _wrapSignedOffset(_offsetY - details.delta.dy / cellDisplayH);
 
     if ((nextX - _offsetX).abs() < 0.0005 &&
         (nextY - _offsetY).abs() < 0.0005) {
@@ -752,6 +1141,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     }
 
     setState(() {
+      _clearStatus();
       _offsetX = nextX;
       _offsetY = nextY;
     });
@@ -761,23 +1151,26 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     if (!_hasOffset) return;
     HapticFeedback.selectionClick();
     setState(() {
+      _clearStatus();
       _offsetX = 0;
       _offsetY = 0;
     });
   }
 
   void _onRotationChanged(int value) {
-    final snapped = _snapRotation(value);
-    if (snapped == _rotationDegrees) return;
-    setState(() => _rotationDegrees = snapped);
+    final normalized = _normalizeRotation(value);
+    if (normalized == _rotationDegrees) return;
+    setState(() {
+      _clearStatus();
+      _rotationDegrees = normalized;
+    });
     _schedulePreparedRebuild();
   }
 
   void _resetRotation() {
-    if (_rotationDegrees == 0) return;
+    if (!_hasRotationChanged) return;
     HapticFeedback.selectionClick();
-    setState(() => _rotationDegrees = 0);
-    _schedulePreparedRebuild();
+    _onRotationChanged(_initialRotation);
   }
 
   void _schedulePreparedRebuild() {
@@ -846,7 +1239,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
 
     setState(() {
       _downloadingRemote = true;
-      _status = null;
+      _clearStatus();
     });
 
     try {
@@ -861,14 +1254,10 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
         }
       }
       if (!mounted) return;
-      setState(() {
-        _resolvedTile = match;
-        _status = '${rt.name} saved to your library.';
-      });
+      setState(() => _resolvedTile = match);
+      _setStatus('${rt.name} saved to your library.');
     } catch (e) {
-      if (mounted) {
-        setState(() => _status = 'Could not download: $e');
-      }
+      _setStatus('Could not download: $e', isError: true);
     } finally {
       if (mounted) setState(() => _downloadingRemote = false);
     }
@@ -900,7 +1289,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
         crispPixels: _crispPixels,
         patternMode: _patternMode,
         tintColor: _tintColor?.toARGB32(),
-        movementMode: isLive ? _movementMode : MovementMode.still,
+        movementMode: isLive ? _movementMode : MovementMode.none,
         tiltDepth: _tiltDepth,
         flowSpeed: _activeFlowSpeed,
         driftAngle: _driftAngle,
@@ -940,11 +1329,11 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
   }
 
   Future<void> _applyLiveWallpaper({bool forcePicker = false}) async {
-    if (_sourceFrames.isEmpty) return;
+    if (!_canAct || _sourceFrames.isEmpty) return;
 
     setState(() {
       _applying = true;
-      _status = null;
+      _clearStatus();
     });
 
     var success = false;
@@ -953,8 +1342,9 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
       final currentlyActive = await _wallpaperService.isLiveWallpaperActive();
       final needsPicker = !currentlyActive || forcePicker;
 
-      final frozenForLive =
-          (_isAnimated && !_tileAnimationEnabled) ? _clampedFrozenFrameIndex : null;
+      final frozenForLive = (_isAnimated && !_tileAnimationEnabled)
+          ? _clampedFrozenFrameIndex
+          : null;
 
       await _wallpaperService.setLiveWallpaperConfig(
         filePath: filePath,
@@ -983,21 +1373,25 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
         final confirmed = await _wallpaperService.openLiveWallpaperPicker();
         if (confirmed) {
           await _saveCurrentWallpaper(WallpaperTarget.home, isLive: true);
-          if (mounted) setState(() => _liveWallpaperActive = true);
+          if (mounted) {
+            setState(() {
+              _liveWallpaperActive = true;
+              _isActiveLiveTile = true;
+            });
+          }
           success = true;
         }
       }
     } catch (e) {
-      if (mounted) {
-        setState(() => _status = 'Could not apply live wallpaper: $e');
-      }
+      _setStatus('Could not apply live wallpaper: $e', isError: true);
     } finally {
       if (mounted) setState(() => _applying = false);
     }
 
     if (success && mounted) {
       HapticFeedback.mediumImpact();
-      Navigator.of(context).maybePop();
+      setState(() => _bypassPopConfirm = true);
+      Navigator.of(context).pop();
     }
   }
 
@@ -1039,11 +1433,11 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
 
   Future<void> _applyWallpaper(WallpaperTarget target) async {
     final screen = _screen;
-    if (_currentSourceFrame == null || screen == null) return;
+    if (!_canAct || _currentSourceFrame == null || screen == null) return;
 
     setState(() {
       _applying = true;
-      _status = null;
+      _clearStatus();
     });
 
     var success = false;
@@ -1065,23 +1459,23 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
       }
       success = true;
     } catch (e) {
-      if (mounted) {
-        setState(() => _status = 'Could not apply wallpaper: $e');
-      }
+      _setStatus('Could not apply wallpaper: $e', isError: true);
     } finally {
       if (mounted) setState(() => _applying = false);
     }
 
     if (success && mounted) {
       HapticFeedback.mediumImpact();
-      Navigator.of(context).maybePop();
+      setState(() => _bypassPopConfirm = true);
+      Navigator.of(context).pop();
     }
   }
 
   Future<void> _saveToGallery() async {
+    if (!_canAct) return;
     setState(() {
       _applying = true;
-      _status = null;
+      _clearStatus();
     });
     try {
       final file = await _renderCurrentToTempPng('gallery');
@@ -1091,21 +1485,20 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
       );
       if (mounted) {
         HapticFeedback.mediumImpact();
-        setState(() => _status = 'Saved to Pictures/Floorpaper.');
+        _setStatus('Saved to Pictures/Floorpaper.');
       }
     } catch (e) {
-      if (mounted) {
-        setState(() => _status = 'Could not save to gallery: $e');
-      }
+      _setStatus('Could not save to gallery: $e', isError: true);
     } finally {
       if (mounted) setState(() => _applying = false);
     }
   }
 
   Future<void> _shareWallpaper() async {
+    if (!_canAct) return;
     setState(() {
       _applying = true;
-      _status = null;
+      _clearStatus();
     });
     try {
       final file = await _renderCurrentToTempPng('share');
@@ -1114,9 +1507,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
         subject: _tileName,
       );
     } catch (e) {
-      if (mounted) {
-        setState(() => _status = 'Could not share wallpaper: $e');
-      }
+      _setStatus('Could not share wallpaper: $e', isError: true);
     } finally {
       if (mounted) setState(() => _applying = false);
     }
@@ -1195,6 +1586,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
   }
 
   Future<void> _onApplyPressed() async {
+    if (!_canAct) return;
     final choice = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: false,
@@ -1207,8 +1599,9 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
         return Container(
           decoration: BoxDecoration(
             color: scheme.surfaceContainer,
-            borderRadius:
-                const BorderRadius.vertical(top: Radius.circular(24)),
+            borderRadius: const BorderRadius.vertical(
+              top: Radius.circular(AppTheme.sheetRadius),
+            ),
             border: Border(
               top: BorderSide(
                 color: scheme.outlineVariant.withValues(alpha: 0.5),
@@ -1218,7 +1611,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
           child: SafeArea(
             top: false,
             child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1239,7 +1632,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
 
                   // Live wallpaper section -----------------------------------
                   _buildSheetSectionLabel(ctx, 'Live wallpaper'),
@@ -1260,7 +1653,8 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                       icon: Icons.motion_photos_on_outlined,
                       iconColor: scheme.primary,
                       title: 'Set as live wallpaper',
-                      subtitle: 'Choose Home or Home & Lock in Android’s picker',
+                      subtitle:
+                          'Choose Home or Home & Lock in Android’s picker',
                       showChevron: true,
                       onTap: () => Navigator.pop(ctx, 'live'),
                     ),
@@ -1323,6 +1717,20 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                     subtitle: 'Send rendered PNG via another app',
                     onTap: () => Navigator.pop(ctx, 'share'),
                   ),
+
+                  if (_hasUnsavedChanges) ...[
+                    const SizedBox(height: 16),
+                    _buildSheetSectionLabel(ctx, 'Editor'),
+                    const SizedBox(height: 8),
+                    _buildSheetActionRow(
+                      ctx,
+                      icon: Icons.restart_alt_rounded,
+                      iconColor: scheme.error,
+                      title: 'Reset all changes',
+                      subtitle: 'Revert every setting back to when opened',
+                      onTap: () => Navigator.pop(ctx, 'reset_all'),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -1347,6 +1755,8 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
         await _saveToGallery();
       case 'share':
         await _shareWallpaper();
+      case 'reset_all':
+        _resetAllChanges();
     }
   }
 
@@ -1355,18 +1765,26 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     required VoidCallback onTap,
   }) {
     final scheme = Theme.of(context).colorScheme;
-    return Material(
-      color: scheme.surfaceContainerHigh,
-      shape: CircleBorder(
-        side: BorderSide(color: scheme.outlineVariant),
-      ),
-      child: InkWell(
-        customBorder: const CircleBorder(),
+    return Tooltip(
+      message: 'Close',
+      child: InkResponse(
         onTap: onTap,
+        radius: 24,
         child: SizedBox(
-          width: 32,
-          height: 32,
-          child: Icon(Icons.close, size: 16, color: scheme.onSurface),
+          width: 44,
+          height: 44,
+          child: Center(
+            child: Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHigh,
+                shape: BoxShape.circle,
+                border: Border.all(color: scheme.outlineVariant),
+              ),
+              child: Icon(Icons.close, size: 18, color: scheme.onSurface),
+            ),
+          ),
         ),
       ),
     );
@@ -1382,7 +1800,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
           fontSize: 11,
           fontWeight: FontWeight.w600,
           letterSpacing: 0.7,
-          color: scheme.outline,
+          color: scheme.onSurfaceVariant,
         ),
       ),
     );
@@ -1401,24 +1819,24 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     return Material(
       color: scheme.surfaceContainerLow,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: scheme.outlineVariant),
+        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+        side: AppTheme.inactiveBorder(scheme),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 12),
           child: Row(
             children: [
               Container(
-                width: 36,
-                height: 36,
+                width: 38,
+                height: 38,
                 decoration: BoxDecoration(
                   color: scheme.surfaceContainerHigh,
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(AppTheme.controlRadius),
                 ),
-                child: Icon(icon, size: 18, color: iconColor),
+                child: Icon(icon, size: 19, color: iconColor),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -1427,19 +1845,12 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                   children: [
                     Text(
                       title,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w500,
-                        color: scheme.onSurface,
-                      ),
+                      style: AppTheme.cardTitleStyle(scheme),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       subtitle,
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: scheme.outline,
-                      ),
+                      style: AppTheme.cardSubtitleStyle(scheme),
                     ),
                   ],
                 ),
@@ -1465,18 +1876,18 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     return Material(
       color: scheme.surfaceContainerLow,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: scheme.outlineVariant),
+        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+        side: AppTheme.inactiveBorder(scheme),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(6, 12, 6, 10),
+          padding: const EdgeInsets.fromLTRB(6, 13, 6, 11),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 20, color: scheme.onSurface),
+              Icon(icon, size: 22, color: scheme.onSurface),
               const SizedBox(height: 7),
               Text(
                 label,
@@ -1484,7 +1895,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 12,
-                  fontWeight: FontWeight.w500,
+                  fontWeight: FontWeight.w600,
                   color: scheme.onSurface,
                 ),
               ),
@@ -1497,74 +1908,25 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
 
   Future<void> _openColorPickerSheet({required bool isTint}) async {
     HapticFeedback.selectionClick();
-    await showModalBottomSheet<void>(
+    final initial = isTint ? _tintColor : _backgroundColor;
+    await showColorPickerSheet(
       context: context,
-      showDragHandle: false,
-      backgroundColor: Colors.transparent,
-      barrierColor: Colors.black.withValues(alpha: 0.55),
-      builder: (ctx) {
-        final theme = Theme.of(ctx);
-        final scheme = theme.colorScheme;
-        return StatefulBuilder(
-          builder: (ctx, setSheetState) {
-            return Container(
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainer,
-                borderRadius:
-                    const BorderRadius.vertical(top: Radius.circular(24)),
-                border: Border(
-                  top: BorderSide(
-                    color: scheme.outlineVariant.withValues(alpha: 0.5),
-                  ),
-                ),
-              ),
-              child: SafeArea(
-                top: false,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            isTint ? 'Tile tint color' : 'Background color',
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                              color: scheme.onSurface,
-                            ),
-                          ),
-                          _buildCloseCircleButton(
-                            ctx,
-                            onTap: () => Navigator.pop(ctx),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 14),
-                      BackgroundColorPicker(
-                        value: isTint ? _tintColor : _backgroundColor,
-                        allowNone: isTint,
-                        suggestedColors: _dominantColors,
-                        dialogTitle:
-                            isTint ? 'Tile tint color' : 'Background color',
-                        onChanged: (color) {
-                          if (isTint) {
-                            _onTintChanged(color);
-                          } else {
-                            _onBackgroundChanged(color);
-                          }
-                          setSheetState(() {});
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            );
-          },
-        );
+      title: isTint ? 'Tile tint' : 'Background color',
+      initialColor: initial,
+      allowNone: isTint,
+      suggestedColors: _dominantColors,
+      recentColors: _settings.recentColors,
+      onPreviewChanged: (color) {
+        if (isTint) {
+          _onTintChanged(color);
+        } else if (color != null) {
+          _onBackgroundChanged(color);
+        }
+      },
+      onCommitted: (color) {
+        if (color != null) {
+          _settings.addRecentColor(color);
+        }
       },
     );
   }
@@ -1574,14 +1936,35 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
   // ---------------------------------------------------------------------------
 
   Widget _buildPreview() {
+    final scheme = Theme.of(context).colorScheme;
     if (_error != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(
-            _error!,
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: Colors.white),
+      return ColoredBox(
+        color: scheme.surface,
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.broken_image_outlined,
+                  size: 40,
+                  color: scheme.error,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  _error!,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: scheme.onSurface),
+                ),
+                const SizedBox(height: 14),
+                FilledButton.tonalIcon(
+                  onPressed: _load,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Retry'),
+                ),
+              ],
+            ),
           ),
         ),
       );
@@ -1589,7 +1972,10 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
 
     final source = _currentSourceFrame;
     if (source == null) {
-      return const Center(child: CircularProgressIndicator());
+      return ColoredBox(
+        color: scheme.surface,
+        child: const Center(child: CircularProgressIndicator()),
+      );
     }
 
     final displaySource = _currentDisplayFrame ?? source;
@@ -1629,10 +2015,13 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
   // HUD
   // ---------------------------------------------------------------------------
 
-  bool get _showMotionCanvasHud =>
+  bool get _hasActiveMotionHud =>
       _activeTab == _EditorTab.motion &&
       _outputLive &&
-      _movementMode != MovementMode.still;
+      _movementMode != MovementMode.none;
+
+  bool get _showMotionCanvasHud =>
+      _hasActiveMotionHud && !_motionHudDismissed && !_motionHudAutoFaded;
 
   Widget _buildHud() {
     final topInset = MediaQuery.viewPaddingOf(context).top;
@@ -1653,8 +2042,8 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                   end: Alignment.bottomCenter,
                   stops: const [0.0, 0.65, 1.0],
                   colors: [
-                    Colors.black.withValues(alpha: 0.88),
-                    Colors.black.withValues(alpha: 0.48),
+                    Colors.black.withValues(alpha: 0.85),
+                    Colors.black.withValues(alpha: 0.44),
                     Colors.transparent,
                   ],
                 ),
@@ -1672,23 +2061,37 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
               child: _buildTopBar(),
             ),
             Expanded(
-              child: IgnorePointer(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    if (_showMotionCanvasHud) ...[
-                      Expanded(
-                        child: Center(
-                          child: _buildMotionCanvasHud(),
+              child: Stack(
+                children: [
+                  if (_hasActiveMotionHud) ...[
+                    // Center dismissible Motion HUD
+                    Positioned.fill(
+                      child: Center(
+                        child: AnimatedOpacity(
+                          opacity: _showMotionCanvasHud ? 1.0 : 0.0,
+                          duration: const Duration(milliseconds: 220),
+                          child: IgnorePointer(
+                            ignoring: !_showMotionCanvasHud,
+                            child: _buildMotionCanvasHud(),
+                          ),
                         ),
                       ),
-                    ] else
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: _buildDragHintPill(),
+                    ),
+                    // Subtle restore indicator chip when dismissed/auto-faded
+                    if (!_showMotionCanvasHud)
+                      Positioned(
+                        right: 12,
+                        bottom: 10,
+                        child: _buildRestoreMotionHudChip(),
                       ),
-                  ],
-                ),
+                  ] else if (!_isContinuousFlowActive)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 10,
+                      child: Center(child: _buildDragHintPill()),
+                    ),
+                ],
               ),
             ),
             _buildBottomDock(),
@@ -1709,51 +2112,72 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
             'Steady flow · ${_driftFlowSpeed.toStringAsFixed(2)} t/s ${_driftDirectionLabel(_driftAngle)} ($_driftAngle°)';
       case MovementMode.gravity:
         caption = 'Tilt phone to steer flow · level to coast';
-      case MovementMode.still:
+      case MovementMode.none:
         return const SizedBox.shrink();
     }
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Container(
-          width: 84,
-          height: 84,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: scheme.surface.withValues(alpha: 0.68),
-            border: Border.all(
-              color: scheme.primary.withValues(alpha: 0.28),
+        IgnorePointer(
+          child: Container(
+            width: 84,
+            height: 84,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: scheme.surface.withValues(alpha: 0.72),
+              border: Border.all(
+                color: scheme.primary.withValues(alpha: 0.30),
+              ),
             ),
-          ),
-          child: CustomPaint(
-            painter: _MotionHudPainter(
-              mode: _movementMode,
-              tiltX: _previewTiltX,
-              tiltY: _previewTiltY,
-              driftAngle: _driftAngle,
-              primaryColor: scheme.primary,
-              onPrimaryContainer: scheme.onPrimaryContainer,
-              outlineColor: scheme.outline,
+            child: CustomPaint(
+              painter: _MotionHudPainter(
+                mode: _movementMode,
+                tiltX: _previewTiltX,
+                tiltY: _previewTiltY,
+                driftAngle: _driftAngle,
+                primaryColor: scheme.primary,
+                onPrimaryContainer: scheme.onPrimaryContainer,
+                outlineColor: scheme.outline,
+              ),
             ),
           ),
         ),
         const SizedBox(height: 8),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
-          decoration: BoxDecoration(
-            color: scheme.surface.withValues(alpha: 0.80),
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: scheme.outlineVariant.withValues(alpha: 0.65),
+        Material(
+          color: scheme.surface.withValues(alpha: 0.86),
+          shape: StadiumBorder(
+            side: BorderSide(
+              color: scheme.outlineVariant.withValues(alpha: 0.7),
             ),
           ),
-          child: Text(
-            caption,
-            style: TextStyle(
-              fontSize: 11,
-              color: scheme.onSurfaceVariant,
-              fontFeatures: const [FontFeature.tabularFigures()],
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () {
+              HapticFeedback.selectionClick();
+              setState(() => _motionHudDismissed = true);
+            },
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    caption,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: scheme.onSurfaceVariant,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Icon(
+                    Icons.close,
+                    size: 14,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -1761,24 +2185,86 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     );
   }
 
-  Widget _buildTopBar() {
+  Widget _buildRestoreMotionHudChip() {
     final scheme = Theme.of(context).colorScheme;
-    const barIconColor = Color(0xFFE4E2EA);
+    return Material(
+      color: scheme.surface.withValues(alpha: 0.84),
+      shape: StadiumBorder(
+        side: BorderSide(
+          color: scheme.outlineVariant.withValues(alpha: 0.7),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          setState(() {
+            _motionHudDismissed = false;
+            _motionHudAutoFaded = false;
+          });
+          _bumpMotionHudVisibility();
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.radar_rounded,
+                size: 14,
+                color: scheme.primary,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                'Indicator',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                  color: scheme.onSurface,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
-    final badgeText = widget.editingTarget != null
-        ? '${_outputLive ? 'Live' : 'Static'} · ${_targetShortName(widget.editingTarget!)}'
-        : (_outputLive ? 'Live' : 'Static');
+  Widget _buildTopBar() {
+    // Styled coherently for the dark translucent gradient scrim in both
+    // Light and Dark themes.
+    const barFg = Color(0xFFF3F1F8);
+    final scheme = Theme.of(context).colorScheme;
+
+    // Issue 2.2: Omit Lock/target suffix whenever Live mode is active.
+    final bool showStaticTarget =
+        !_outputLive && widget.editingTarget != null && !widget.initialIsLive;
+    final String badgeText = _outputLive
+        ? 'Live'
+        : (showStaticTarget
+            ? 'Static · ${_targetShortName(widget.editingTarget!)}'
+            : 'Static');
+
+    final Color badgeBg = _outputLive
+        ? Color.alphaBlend(
+            scheme.primary.withValues(alpha: 0.42),
+            Colors.black.withValues(alpha: 0.55),
+          )
+        : Colors.black.withValues(alpha: 0.48);
+    final Color badgeBorder = _outputLive
+        ? scheme.primary.withValues(alpha: 0.65)
+        : Colors.white.withValues(alpha: 0.24);
 
     return SizedBox(
       height: 54,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(6, 4, 8, 0),
+        padding: const EdgeInsets.fromLTRB(4, 4, 6, 0),
         child: Row(
           children: [
             IconButton(
-              icon: const Icon(Icons.arrow_back, color: barIconColor, size: 22),
+              icon: const Icon(Icons.arrow_back, color: barFg, size: 22),
               tooltip: 'Back',
-              onPressed: () => Navigator.of(context).maybePop(),
+              onPressed: _confirmDiscardAndPop,
             ),
             Expanded(
               child: Row(
@@ -1789,7 +2275,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        color: barIconColor,
+                        color: barFg,
                         fontSize: 15,
                         fontWeight: FontWeight.w600,
                         letterSpacing: -0.1,
@@ -1803,37 +2289,34 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                       vertical: 3,
                     ),
                     decoration: BoxDecoration(
-                      color: _outputLive
-                          ? scheme.primaryContainer.withValues(alpha: 0.72)
-                          : scheme.surfaceContainerHigh.withValues(alpha: 0.88),
+                      color: badgeBg,
                       borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: _outputLive
-                            ? scheme.primary.withValues(alpha: 0.34)
-                            : scheme.outlineVariant,
-                      ),
+                      border: Border.all(color: badgeBorder),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (widget.editingTarget != null) ...[
+                        if (_outputLive) ...[
+                          const Icon(
+                            Icons.motion_photos_on_outlined,
+                            size: 11,
+                            color: barFg,
+                          ),
+                          const SizedBox(width: 4),
+                        ] else if (showStaticTarget) ...[
                           Icon(
                             _targetIcon(widget.editingTarget!),
                             size: 11,
-                            color: _outputLive
-                                ? scheme.onPrimaryContainer
-                                : scheme.onSurfaceVariant,
+                            color: barFg,
                           ),
                           const SizedBox(width: 4),
                         ],
                         Text(
                           badgeText,
-                          style: TextStyle(
-                            color: _outputLive
-                                ? scheme.onPrimaryContainer
-                                : scheme.onSurfaceVariant,
+                          style: const TextStyle(
+                            color: barFg,
                             fontSize: 11,
-                            fontWeight: FontWeight.w500,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                       ],
@@ -1842,6 +2325,16 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                 ],
               ),
             ),
+            if (_hasUnsavedChanges)
+              IconButton(
+                tooltip: 'Reset all changes',
+                icon: const Icon(
+                  Icons.restart_alt_rounded,
+                  size: 21,
+                  color: barFg,
+                ),
+                onPressed: _resetAllChanges,
+              ),
             if (!_isRemotePreviewOnly)
               ListenableBuilder(
                 listenable: _settings,
@@ -1852,7 +2345,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                     icon: Icon(
                       fav ? Icons.favorite : Icons.favorite_border,
                       size: 21,
-                      color: fav ? Colors.redAccent : barIconColor,
+                      color: fav ? Colors.redAccent : barFg,
                     ),
                     onPressed: () {
                       HapticFeedback.selectionClick();
@@ -1866,9 +2359,9 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
               icon: const Icon(
                 Icons.visibility_off_outlined,
                 size: 21,
-                color: barIconColor,
+                color: barFg,
               ),
-              onPressed: () => setState(() => _hudHidden = true),
+              onPressed: _enterHiddenHud,
             ),
           ],
         ),
@@ -1878,45 +2371,90 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
 
   Widget _buildDragHintPill() {
     final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 5),
-      decoration: BoxDecoration(
-        color: scheme.surface.withValues(alpha: 0.78),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(
-          color: scheme.outlineVariant.withValues(alpha: 0.65),
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            Icons.open_with,
-            size: 13,
-            color: scheme.onSurfaceVariant,
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IgnorePointer(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: scheme.surface.withValues(alpha: 0.82),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: scheme.outlineVariant.withValues(alpha: 0.65),
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.open_with,
+                  size: 13,
+                  color: scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  _hasOffset
+                      ? 'Offset (${(_offsetX * 100).round()}%, ${(_offsetY * 100).round()}%)'
+                      : 'Drag preview to align pattern',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: scheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
           ),
+        ),
+        if (_hasOffset) ...[
           const SizedBox(width: 6),
-          Text(
-            'Drag preview to align pattern',
-            style: TextStyle(
-              fontSize: 11.5,
-              color: scheme.onSurfaceVariant,
+          Material(
+            color: AppTheme.activeFill(scheme),
+            shape: StadiumBorder(side: AppTheme.activeBorder(scheme)),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: _resetAlignment,
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.replay_rounded,
+                      size: 13,
+                      color: AppTheme.activeForeground(scheme),
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      'Reset',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppTheme.activeForeground(scheme),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
         ],
-      ),
+      ],
     );
   }
 
   Widget _buildBottomDock() {
     final scheme = Theme.of(context).colorScheme;
     final screenH = MediaQuery.sizeOf(context).height;
+    final dockBg = scheme.surfaceContainer.withValues(alpha: 0.97);
 
     return ClipRRect(
       borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
       child: Container(
         decoration: BoxDecoration(
-          color: scheme.surfaceContainer.withValues(alpha: 0.97),
+          color: dockBg,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
           border: Border(
             top: BorderSide(
@@ -1938,18 +2476,67 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
 
               // Dock body -----------------------------------------------------
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    ConstrainedBox(
-                      constraints: BoxConstraints(maxHeight: screenH * 0.42),
-                      child: SingleChildScrollView(
-                        child: _buildActiveTabPanel(),
+                    AnimatedSize(
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOutCubic,
+                      alignment: Alignment.topCenter,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(maxHeight: screenH * 0.44),
+                        child: Stack(
+                          children: [
+                            NotificationListener<ScrollNotification>(
+                              onNotification: (notification) {
+                                final m = notification.metrics;
+                                final canScroll = m.maxScrollExtent > 6 &&
+                                    m.pixels < m.maxScrollExtent - 6;
+                                if (canScroll != _dockCanScrollDown) {
+                                  setState(
+                                    () => _dockCanScrollDown = canScroll,
+                                  );
+                                }
+                                return false;
+                              },
+                              child: Scrollbar(
+                                controller: _dockScrollController,
+                                radius: const Radius.circular(4),
+                                thickness: 3,
+                                child: SingleChildScrollView(
+                                  controller: _dockScrollController,
+                                  child: _buildActiveTabPanel(),
+                                ),
+                              ),
+                            ),
+                            if (_dockCanScrollDown)
+                              Positioned(
+                                left: 0,
+                                right: 0,
+                                bottom: 0,
+                                height: 26,
+                                child: IgnorePointer(
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      gradient: LinearGradient(
+                                        begin: Alignment.topCenter,
+                                        end: Alignment.bottomCenter,
+                                        colors: [
+                                          dockBg.withValues(alpha: 0.0),
+                                          dockBg,
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 12),
                     _buildBottomActionRow(),
                     if (_status != null) ...[
                       const SizedBox(height: 6),
@@ -1959,7 +2546,9 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
+                              color: _statusIsError
+                                  ? scheme.error
+                                  : scheme.onSurfaceVariant,
                             ),
                       ),
                     ],
@@ -2011,24 +2600,32 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
   }) {
     final scheme = Theme.of(context).colorScheme;
     final active = _activeTab == tab;
-    final color = active ? scheme.primary : scheme.outline;
+    final color = active ? scheme.primary : scheme.onSurfaceVariant;
 
     return Expanded(
       child: InkWell(
         onTap: () {
           if (_activeTab == tab) return;
           HapticFeedback.selectionClick();
-          setState(() => _activeTab = tab);
+          setState(() {
+            _clearStatus();
+            _activeTab = tab;
+          });
+          if (_dockScrollController.hasClients) {
+            _dockScrollController.jumpTo(0);
+          }
+          _bumpMotionHudVisibility();
+          _scheduleDockScrollCheck();
         },
         child: SizedBox(
-          height: 46,
+          height: 48,
           child: Stack(
             alignment: Alignment.center,
             children: [
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(icon, size: 16, color: color),
+                  Icon(icon, size: 17, color: color),
                   const SizedBox(width: 6),
                   Text(
                     label,
@@ -2084,10 +2681,12 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _buildTileSizeControl(),
-        const SizedBox(height: 13),
+        const SizedBox(height: 12),
         _buildPatternCards(),
-        const SizedBox(height: 13),
-        _buildRotationRow(),
+        const SizedBox(height: 12),
+        _buildRotationCard(),
+        const SizedBox(height: 12),
+        _buildAlignmentCard(),
       ],
     );
   }
@@ -2103,45 +2702,37 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              'Tile size',
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w500,
-                color: scheme.onSurface,
-              ),
-            ),
-            GestureDetector(
-              onDoubleTap: _hasColumnsChanged ? _resetColumns : null,
-              child: _buildValuePill(
-                child: Text.rich(
-                  TextSpan(
-                    children: [
-                      TextSpan(
-                        text: _tileSizeLabel(_columns),
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: scheme.onPrimaryContainer,
-                        ),
+            Text('Tile size', style: AppTheme.cardTitleStyle(scheme)),
+            _buildValuePill(
+              onReset: _hasColumnsChanged ? _resetColumns : null,
+              resetTooltip: 'Reset tile size',
+              child: Text.rich(
+                TextSpan(
+                  children: [
+                    TextSpan(
+                      text: _tileSizeLabel(_columns),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppTheme.activeForeground(scheme),
                       ),
-                      TextSpan(
-                        text: ' · $_columns across',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w400,
-                          color: scheme.onSurfaceVariant,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
+                    ),
+                    TextSpan(
+                      text: ' · $_columns across',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w400,
+                        color: scheme.onSurfaceVariant,
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
             ),
           ],
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 2),
         Row(
           children: [
             _buildStepperCircleButton(
@@ -2190,17 +2781,17 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
           ],
         ),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 40),
+          padding: const EdgeInsets.symmetric(horizontal: 46),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
                 'Tiny ($_maxColumns)',
-                style: TextStyle(fontSize: 10.5, color: scheme.outline),
+                style: TextStyle(fontSize: 10.5, color: scheme.onSurfaceVariant),
               ),
               Text(
                 'Full ($_minColumns)',
-                style: TextStyle(fontSize: 10.5, color: scheme.outline),
+                style: TextStyle(fontSize: 10.5, color: scheme.onSurfaceVariant),
               ),
             ],
           ),
@@ -2218,25 +2809,30 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     final enabled = onTap != null;
     return Tooltip(
       message: tooltip,
-      child: Material(
-        color: scheme.surfaceContainerHigh.withValues(
-          alpha: enabled ? 1.0 : 0.45,
-        ),
-        shape: CircleBorder(
-          side: BorderSide(color: scheme.outlineVariant),
-        ),
-        child: InkWell(
-          customBorder: const CircleBorder(),
-          onTap: onTap,
-          child: SizedBox(
-            width: 30,
-            height: 30,
-            child: Icon(
-              icon,
-              size: 16,
-              color: enabled
-                  ? scheme.onSurface
-                  : scheme.onSurface.withValues(alpha: 0.35),
+      child: InkResponse(
+        onTap: onTap,
+        radius: 24,
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: Center(
+            child: Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHigh.withValues(
+                  alpha: enabled ? 1.0 : 0.45,
+                ),
+                shape: BoxShape.circle,
+                border: Border.all(color: scheme.outlineVariant),
+              ),
+              child: Icon(
+                icon,
+                size: 18,
+                color: enabled
+                    ? scheme.onSurface
+                    : scheme.onSurface.withValues(alpha: 0.35),
+              ),
             ),
           ),
         ),
@@ -2256,24 +2852,23 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                 final mode = TilePatternMode.values[i];
                 final selected = _patternMode == mode;
                 final fg = selected
-                    ? scheme.onPrimaryContainer
+                    ? AppTheme.activeForeground(scheme)
                     : scheme.onSurfaceVariant;
                 return Material(
                   color: selected
-                      ? scheme.primaryContainer.withValues(alpha: 0.42)
+                      ? AppTheme.activeFill(scheme)
                       : scheme.surfaceContainerLow,
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    side: BorderSide(
-                      color: selected ? scheme.primary : scheme.outlineVariant,
-                      width: 1.5,
-                    ),
+                    borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+                    side: selected
+                        ? AppTheme.activeBorder(scheme)
+                        : AppTheme.inactiveBorder(scheme),
                   ),
                   clipBehavior: Clip.antiAlias,
                   child: InkWell(
                     onTap: () => _onPatternModeChanged(mode),
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(4, 10, 4, 8),
+                      padding: const EdgeInsets.fromLTRB(4, 10, 4, 9),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -2294,7 +2889,8 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 11.5,
-                              fontWeight: FontWeight.w500,
+                              fontWeight:
+                                  selected ? FontWeight.w600 : FontWeight.w500,
                               color: fg,
                             ),
                           ),
@@ -2311,76 +2907,63 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     );
   }
 
-  Widget _buildRotationRow() {
+  Widget _buildRotationCard() {
     final scheme = Theme.of(context).colorScheme;
-    final step = (_maxRotation * 2) ~/ _rotationDivisions;
     const quickAngles = [0, 45, 90, 180];
-    final isOffPreset = !quickAngles.contains(_rotationDegrees);
 
-    return Container(
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: scheme.outlineVariant),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
-      child: Row(
+    return _buildSettingCard(
+      padding: const EdgeInsets.fromLTRB(13, 10, 13, 11),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 58),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Rotation',
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text('Rotation', style: AppTheme.cardTitleStyle(scheme)),
+              _buildValuePill(
+                onReset: _hasRotationChanged ? _resetRotation : null,
+                resetTooltip: 'Reset rotation',
+                child: Text(
+                  '$_rotationDegrees°',
                   style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w500,
-                    color: scheme.onSurface,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.activeForeground(scheme),
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
-                if (isOffPreset)
-                  Text(
-                    '$_rotationDegrees°',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w600,
-                      color: scheme.primary,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 9),
+          Row(
+            children: [
+              _buildRotationIconButton(
+                icon: Icons.rotate_left,
+                tooltip: 'Rotate -45°',
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  _onRotationChanged(_rotationDegrees - _rotationStep);
+                },
+              ),
+              const SizedBox(width: 6),
+              for (var i = 0; i < quickAngles.length; i++) ...[
+                if (i > 0) const SizedBox(width: 6),
+                Expanded(
+                  child: _buildRotationSnapButton(quickAngles[i]),
+                ),
               ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          _buildRotationIconButton(
-            icon: Icons.rotate_left,
-            tooltip: 'Rotate -45°',
-            onTap: _rotationDegrees > -_maxRotation
-                ? () {
-                    HapticFeedback.selectionClick();
-                    _onRotationChanged(_rotationDegrees - step);
-                  }
-                : null,
-          ),
-          const SizedBox(width: 5),
-          for (var i = 0; i < quickAngles.length; i++) ...[
-            if (i > 0) const SizedBox(width: 5),
-            Expanded(
-              child: _buildRotationSnapButton(quickAngles[i]),
-            ),
-          ],
-          const SizedBox(width: 5),
-          _buildRotationIconButton(
-            icon: Icons.rotate_right,
-            tooltip: 'Rotate +45°',
-            onTap: _rotationDegrees < _maxRotation
-                ? () {
-                    HapticFeedback.selectionClick();
-                    _onRotationChanged(_rotationDegrees + step);
-                  }
-                : null,
+              const SizedBox(width: 6),
+              _buildRotationIconButton(
+                icon: Icons.rotate_right,
+                tooltip: 'Rotate +45°',
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  _onRotationChanged(_rotationDegrees + _rotationStep);
+                },
+              ),
+            ],
           ),
         ],
       ),
@@ -2390,33 +2973,24 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
   Widget _buildRotationIconButton({
     required IconData icon,
     required String tooltip,
-    required VoidCallback? onTap,
+    required VoidCallback onTap,
   }) {
     final scheme = Theme.of(context).colorScheme;
-    final enabled = onTap != null;
     return Tooltip(
       message: tooltip,
       child: Material(
-        color: scheme.surfaceContainerHigh.withValues(
-          alpha: enabled ? 1.0 : 0.45,
-        ),
+        color: scheme.surfaceContainerHigh,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(9),
-          side: BorderSide(color: scheme.outlineVariant),
+          borderRadius: BorderRadius.circular(AppTheme.controlRadius),
+          side: AppTheme.inactiveBorder(scheme),
         ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
           child: SizedBox(
-            width: 32,
-            height: 32,
-            child: Icon(
-              icon,
-              size: 16,
-              color: enabled
-                  ? scheme.onSurface
-                  : scheme.onSurface.withValues(alpha: 0.35),
-            ),
+            width: 40,
+            height: 40,
+            child: Icon(icon, size: 18, color: scheme.onSurface),
           ),
         ),
       ),
@@ -2427,37 +3001,33 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     final scheme = Theme.of(context).colorScheme;
     final active = _rotationDegrees == angle;
     return Material(
-      color: active ? scheme.primaryContainer : scheme.surfaceContainerHigh,
+      color: active ? AppTheme.activeFill(scheme) : scheme.surfaceContainerHigh,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(9),
-        side: BorderSide(
-          color: active ? scheme.primary : scheme.outlineVariant,
-        ),
+        borderRadius: BorderRadius.circular(AppTheme.controlRadius),
+        side: active
+            ? AppTheme.activeBorder(scheme)
+            : AppTheme.inactiveBorder(scheme),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () {
-          if (angle == 0) {
-            _resetRotation();
-          } else {
-            HapticFeedback.selectionClick();
-            _onRotationChanged(angle);
-          }
+          HapticFeedback.selectionClick();
+          _onRotationChanged(angle);
         },
         child: SizedBox(
-          height: 32,
+          height: 40,
           child: Center(
             child: FittedBox(
               fit: BoxFit.scaleDown,
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 3),
+                padding: const EdgeInsets.symmetric(horizontal: 4),
                 child: Text(
                   '$angle°',
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 12.5,
                     fontWeight: active ? FontWeight.w700 : FontWeight.w500,
                     color: active
-                        ? scheme.onPrimaryContainer
+                        ? AppTheme.activeForeground(scheme)
                         : scheme.onSurface,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
@@ -2466,6 +3036,83 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildAlignmentCard() {
+    final scheme = Theme.of(context).colorScheme;
+    final String statusText;
+    if (_isContinuousFlowActive) {
+      statusText = _hasOffset
+          ? 'Offset (${(_offsetX * 100).round()}%, ${(_offsetY * 100).round()}%) · locked during ${_movementMode.label}'
+          : 'Drag-to-align paused while ${_movementMode.label} is active';
+    } else if (_hasOffset) {
+      statusText =
+          'Shifted (${(_offsetX * 100).round()}%, ${(_offsetY * 100).round()}%) · drag preview';
+    } else {
+      statusText = 'Centered (0, 0) · drag preview to shift';
+    }
+
+    return _buildSettingCard(
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Pattern alignment',
+                  style: AppTheme.cardTitleStyle(scheme),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  statusText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTheme.cardSubtitleStyle(scheme).copyWith(
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Material(
+            color: _hasOffset
+                ? AppTheme.activeFill(scheme)
+                : scheme.surfaceContainerHigh,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppTheme.controlRadius),
+              side: _hasOffset
+                  ? AppTheme.activeBorder(scheme)
+                  : AppTheme.inactiveBorder(scheme),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: _hasOffset ? _resetAlignment : null,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 68, minHeight: 40),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  child: Center(
+                    child: Text(
+                      'Reset',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight:
+                            _hasOffset ? FontWeight.w600 : FontWeight.w500,
+                        color: _hasOffset
+                            ? AppTheme.activeForeground(scheme)
+                            : scheme.onSurfaceVariant.withValues(alpha: 0.55),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -2482,9 +3129,9 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
         _buildOutputModeSwitch(),
         const SizedBox(height: 10),
         if (_outputLive) ...[
-          _buildMovementModeSelector(),
+          _buildUnifiedMovementCard(),
           const SizedBox(height: 10),
-          _buildMovementDetailCard(),
+          _buildSharedSwipeShiftCard(),
           if (_isAnimated) ...[
             const SizedBox(height: 10),
             _buildTileAnimationCard(),
@@ -2506,7 +3153,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
         color: scheme.surface,
-        borderRadius: BorderRadius.circular(13),
+        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
         border: Border.all(color: scheme.outlineVariant),
       ),
       child: Row(
@@ -2544,38 +3191,38 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
   }) {
     final scheme = Theme.of(context).colorScheme;
     final Color bg;
-    final Color border;
+    final BorderSide border;
     final Color fg;
 
     if (selected && isLiveStyle) {
-      bg = scheme.primaryContainer;
-      border = scheme.primary.withValues(alpha: 0.45);
-      fg = scheme.onPrimaryContainer;
+      bg = AppTheme.activeFill(scheme);
+      border = AppTheme.activeBorder(scheme);
+      fg = AppTheme.activeForeground(scheme);
     } else if (selected && !isLiveStyle) {
       bg = scheme.surfaceContainerHigh;
-      border = scheme.onSurface.withValues(alpha: 0.28);
+      border = BorderSide(color: scheme.outline, width: 1.5);
       fg = scheme.onSurface;
     } else {
       bg = Colors.transparent;
-      border = Colors.transparent;
-      fg = scheme.outline;
+      border = BorderSide.none;
+      fg = scheme.onSurfaceVariant;
     }
 
     return Material(
       color: bg,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(9),
-        side: BorderSide(color: border),
+        borderRadius: BorderRadius.circular(AppTheme.controlRadius),
+        side: border,
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: SizedBox(
-          height: 34,
+          height: 42,
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(icon, size: 15, color: fg),
+              Icon(icon, size: 16, color: fg),
               const SizedBox(width: 6),
               Flexible(
                 child: Text(
@@ -2596,402 +3243,421 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     );
   }
 
-  Widget _buildMovementModeSelector() {
+  /// Unified tabbed movement card: flush 4-column top tab strip
+  /// (`None | Tilt | Drift | Gravity`) seamlessly joined to the active mode's
+  /// control body below.
+  Widget _buildUnifiedMovementCard() {
     final scheme = Theme.of(context).colorScheme;
     const modes = MovementMode.values;
-    return Row(
-      children: [
-        for (var i = 0; i < modes.length; i++) ...[
-          if (i > 0) const SizedBox(width: 7),
-          Expanded(
-            child: Builder(
-              builder: (_) {
-                final mode = modes[i];
-                final selected = _movementMode == mode;
-                final fg = selected
-                    ? scheme.onPrimaryContainer
-                    : scheme.onSurfaceVariant;
-                return Material(
-                  color: selected
-                      ? scheme.primaryContainer.withValues(alpha: 0.42)
-                      : scheme.surfaceContainerLow,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(13),
-                    side: BorderSide(
-                      color: selected ? scheme.primary : scheme.outlineVariant,
-                      width: 1.5,
+
+    return Container(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Flush top tab strip
+          Container(
+            decoration: BoxDecoration(
+              color: scheme.surface.withValues(alpha: 0.45),
+              border: Border(
+                bottom: BorderSide(color: scheme.outlineVariant, width: 1),
+              ),
+            ),
+            child: Row(
+              children: [
+                for (var i = 0; i < modes.length; i++)
+                  Expanded(
+                    child: _buildMovementTabButton(
+                      mode: modes[i],
+                      isFirst: i == 0,
                     ),
                   ),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    onTap: () => _setMovementMode(mode),
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(4, 8, 4, 7),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CustomPaint(
-                              painter: _MovementModeIconPainter(
-                                mode: mode,
-                                color: fg,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 5),
-                          Text(
-                            mode.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight:
-                                  selected ? FontWeight.w600 : FontWeight.w500,
-                              color: fg,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                );
-              },
+              ],
             ),
           ),
+
+          // Connected detail body (no redundant repeated title)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(13, 10, 13, 11),
+            child: _buildMovementDetailBody(),
+          ),
         ],
-      ],
+      ),
     );
   }
 
-  Widget _buildMovementDetailCard() {
+  Widget _buildMovementTabButton({
+    required MovementMode mode,
+    required bool isFirst,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final selected = _movementMode == mode;
+    final fg = selected
+        ? AppTheme.activeForeground(scheme)
+        : scheme.onSurfaceVariant;
+
+    return Material(
+      color: selected ? AppTheme.activeFill(scheme) : Colors.transparent,
+      child: InkWell(
+        onTap: () => _setMovementMode(mode),
+        child: Container(
+          height: 54,
+          decoration: BoxDecoration(
+            border: Border(
+              left: isFirst
+                  ? BorderSide.none
+                  : BorderSide(
+                      color: scheme.outlineVariant.withValues(alpha: 0.45),
+                      width: 0.5,
+                    ),
+            ),
+          ),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CustomPaint(
+                      painter: _MovementModeIconPainter(
+                        mode: mode,
+                        color: fg,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    mode.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      color: fg,
+                    ),
+                  ),
+                ],
+              ),
+              if (selected)
+                Positioned(
+                  left: 10,
+                  right: 10,
+                  bottom: 0,
+                  child: Container(
+                    height: 2.5,
+                    decoration: BoxDecoration(
+                      color: scheme.primary,
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(3),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMovementDetailBody() {
     switch (_movementMode) {
-      case MovementMode.still:
-        return _buildSettingCard(
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
-          child: _buildSwipeShiftRow(standalone: true),
-        );
+      case MovementMode.none:
+        return _buildNoneDetailBody();
       case MovementMode.tilt:
-        return _buildTiltDetailCard();
+        return _buildTiltDetailBody();
       case MovementMode.drift:
-        return _buildDriftDetailCard();
+        return _buildDriftDetailBody();
       case MovementMode.gravity:
-        return _buildGravityDetailCard();
+        return _buildGravityDetailBody();
     }
   }
 
-  Widget _buildSwipeShiftRow({required bool standalone}) {
+  Widget _buildNoneDetailBody() {
     final scheme = Theme.of(context).colorScheme;
-    final row = Row(
+    return Row(
       children: [
-        Expanded(
-          child: standalone
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Home-screen swipe shift',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: scheme.onSurface,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Pan horizontally as you swipe launcher pages',
-                      style: TextStyle(fontSize: 11, color: scheme.outline),
-                    ),
-                  ],
-                )
-              : Text(
-                  'Home-screen swipe shift',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
+        Icon(
+          Icons.pause_circle_outline_rounded,
+          size: 16,
+          color: scheme.onSurfaceVariant,
         ),
-        Switch(
-          value: _swipeShiftEnabled,
-          onChanged: (v) {
-            HapticFeedback.selectionClick();
-            setState(() {
-              _userTouchedSwipeShift = true;
-              _swipeShiftEnabled = v;
-            });
-          },
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            'No spatial movement · gyroscope sensors stay off',
+            style: AppTheme.cardSubtitleStyle(scheme),
+          ),
         ),
       ],
     );
-
-    if (standalone) return row;
-
-    return Container(
-      padding: const EdgeInsets.only(top: 6),
-      decoration: BoxDecoration(
-        border: Border(
-          top: BorderSide(
-            color: scheme.outlineVariant.withValues(alpha: 0.55),
-          ),
-        ),
-      ),
-      child: row,
-    );
   }
 
-  Widget _buildTiltDetailCard() {
+  Widget _buildTiltDetailBody() {
     final scheme = Theme.of(context).colorScheme;
     final pct = (_tiltDepth * 100).round();
-    return _buildSettingCard(
-      padding: const EdgeInsets.fromLTRB(13, 10, 13, 6),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Tilt motion',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: scheme.onSurface,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Bounded depth shift as you angle your phone',
-                      style: TextStyle(fontSize: 11, color: scheme.outline),
-                    ),
-                  ],
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Bounded depth shift as you angle your phone',
+                style: AppTheme.cardSubtitleStyle(scheme),
+              ),
+            ),
+            const SizedBox(width: 8),
+            _buildValuePill(
+              onReset: _hasTiltDepthChanged ? _resetTiltDepth : null,
+              resetTooltip: 'Reset tilt depth',
+              child: Text(
+                '$pct% shift',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: AppTheme.activeForeground(scheme),
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
-              const SizedBox(width: 8),
-              _buildValuePill(
-                child: Text(
-                  '$pct% shift',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: scheme.onPrimaryContainer,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            SizedBox(
+              width: 44,
+              child: Text(
+                'Depth',
+                style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+              ),
+            ),
+            Expanded(
+              child: SliderTheme(
+                data: _compactSliderTheme(context),
+                child: Slider(
+                  value: _tiltDepth.clamp(_minTiltDepth, _maxTiltDepth),
+                  min: _minTiltDepth,
+                  max: _maxTiltDepth,
+                  divisions: 10,
+                  semanticFormatterCallback: (v) =>
+                      '${(v * 100).round()} percent shift',
+                  onChanged: (v) => setState(() {
+                    _clearStatus();
+                    _tiltDepth = ((v * 100).round() / 100.0)
+                        .clamp(_minTiltDepth, _maxTiltDepth);
+                  }),
+                  onChangeEnd: (_) => HapticFeedback.selectionClick(),
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              SizedBox(
-                width: 44,
-                child: Text(
-                  'Depth',
-                  style: TextStyle(fontSize: 11, color: scheme.outline),
-                ),
-              ),
-              Expanded(
-                child: SliderTheme(
-                  data: _compactSliderTheme(context),
-                  child: Slider(
-                    value: _tiltDepth.clamp(_minTiltDepth, _maxTiltDepth),
-                    min: _minTiltDepth,
-                    max: _maxTiltDepth,
-                    divisions: 10,
-                    semanticFormatterCallback: (v) =>
-                        '${(v * 100).round()} percent shift',
-                    onChanged: (v) => setState(() {
-                      _tiltDepth =
-                          ((v * 100).round() / 100.0).clamp(_minTiltDepth, _maxTiltDepth);
-                    }),
-                    onChangeEnd: (_) => HapticFeedback.selectionClick(),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          _buildSwipeShiftRow(standalone: false),
-        ],
-      ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 
-  Widget _buildDriftDetailCard() {
+  Widget _buildDriftDetailBody() {
     final scheme = Theme.of(context).colorScheme;
-    return _buildSettingCard(
-      padding: const EdgeInsets.fromLTRB(13, 10, 13, 6),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Drift',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: scheme.onSurface,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Steady linear pan in a fixed direction',
-                      style: TextStyle(fontSize: 11, color: scheme.outline),
-                    ),
-                  ],
+    final topRow = _driftDirections.sublist(0, 4);
+    final bottomRow = _driftDirections.sublist(4, 8);
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Steady linear pan in a fixed direction',
+                style: AppTheme.cardSubtitleStyle(scheme),
+              ),
+            ),
+            const SizedBox(width: 8),
+            _buildValuePill(
+              onReset: _hasDriftSpeedChanged ? _resetDriftSpeed : null,
+              resetTooltip: 'Reset drift speed',
+              child: Text(
+                '${_driftFlowSpeed.toStringAsFixed(2)} t/s · ${_driftDirectionArrow(_driftAngle)}',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: AppTheme.activeForeground(scheme),
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
-              const SizedBox(width: 8),
-              _buildValuePill(
-                child: Text(
-                  '${_driftFlowSpeed.toStringAsFixed(2)} t/s · ${_driftDirectionArrow(_driftAngle)}',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: scheme.onPrimaryContainer,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            SizedBox(
+              width: 44,
+              child: Text(
+                'Speed',
+                style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
               ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              SizedBox(
-                width: 44,
-                child: Text(
-                  'Speed',
-                  style: TextStyle(fontSize: 11, color: scheme.outline),
-                ),
-              ),
-              Expanded(
-                child: SliderTheme(
-                  data: _compactSliderTheme(context),
-                  child: Slider(
-                    value: _driftFlowSpeed.clamp(_minDriftSpeed, _maxFlowSpeed),
-                    min: _minDriftSpeed,
-                    max: _maxFlowSpeed,
-                    divisions: 19,
-                    semanticFormatterCallback: (v) =>
-                        '${v.toStringAsFixed(2)} tiles per second',
-                    onChanged: (v) => setState(() {
+            ),
+            Expanded(
+              child: SliderTheme(
+                data: _compactSliderTheme(context),
+                child: Slider(
+                  value: _driftFlowSpeed.clamp(_minDriftSpeed, _maxFlowSpeed),
+                  min: _minDriftSpeed,
+                  max: _maxFlowSpeed,
+                  divisions: 19,
+                  semanticFormatterCallback: (v) =>
+                      '${v.toStringAsFixed(2)} tiles per second',
+                  onChanged: (v) {
+                    setState(() {
+                      _clearStatus();
                       _driftFlowSpeed = ((v / 0.05).round() * 0.05)
                           .clamp(_minDriftSpeed, _maxFlowSpeed);
-                    }),
-                    onChangeEnd: (_) => HapticFeedback.selectionClick(),
-                  ),
+                    });
+                    _bumpMotionHudVisibility();
+                  },
+                  onChangeEnd: (_) => HapticFeedback.selectionClick(),
                 ),
               ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        // 2x4 comfortable touch-target compass grid (40dp tall × ~75dp wide)
+        Row(
+          children: [
+            for (var i = 0; i < topRow.length; i++) ...[
+              if (i > 0) const SizedBox(width: 6),
+              Expanded(child: _buildCompassButton(topRow[i])),
             ],
-          ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              for (var i = 0; i < _driftDirections.length; i++) ...[
-                if (i > 0) const SizedBox(width: 4),
-                Expanded(
-                  child: _buildCompassButton(_driftDirections[i]),
-                ),
-              ],
+          ],
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            for (var i = 0; i < bottomRow.length; i++) ...[
+              if (i > 0) const SizedBox(width: 6),
+              Expanded(child: _buildCompassButton(bottomRow[i])),
             ],
-          ),
-          const SizedBox(height: 8),
-          _buildSwipeShiftRow(standalone: false),
-        ],
-      ),
+          ],
+        ),
+      ],
     );
   }
 
-  Widget _buildGravityDetailCard() {
+  Widget _buildGravityDetailBody() {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Phone tilt steers drift direction & speed',
+                style: AppTheme.cardSubtitleStyle(scheme),
+              ),
+            ),
+            const SizedBox(width: 8),
+            _buildValuePill(
+              onReset: _hasGravitySpeedChanged ? _resetGravitySpeed : null,
+              resetTooltip: 'Reset max flow speed',
+              child: Text(
+                '${_gravityFlowSpeed.toStringAsFixed(2)} t/s max',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: AppTheme.activeForeground(scheme),
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            SizedBox(
+              width: 44,
+              child: Text(
+                'Flow',
+                style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+              ),
+            ),
+            Expanded(
+              child: SliderTheme(
+                data: _compactSliderTheme(context),
+                child: Slider(
+                  value:
+                      _gravityFlowSpeed.clamp(_minGravitySpeed, _maxFlowSpeed),
+                  min: _minGravitySpeed,
+                  max: _maxFlowSpeed,
+                  divisions: 18,
+                  semanticFormatterCallback: (v) =>
+                      '${v.toStringAsFixed(2)} tiles per second maximum',
+                  onChanged: (v) => setState(() {
+                    _clearStatus();
+                    _gravityFlowSpeed = ((v / 0.05).round() * 0.05)
+                        .clamp(_minGravitySpeed, _maxFlowSpeed);
+                  }),
+                  onChangeEnd: (_) => HapticFeedback.selectionClick(),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// Single shared Home-screen swipe shift card decoupled from movement modes.
+  Widget _buildSharedSwipeShiftCard() {
     final scheme = Theme.of(context).colorScheme;
     return _buildSettingCard(
-      padding: const EdgeInsets.fromLTRB(13, 10, 13, 6),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+      child: Row(
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Gravity flow',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: scheme.onSurface,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Phone tilt steers drift direction & speed',
-                      style: TextStyle(fontSize: 11, color: scheme.outline),
-                    ),
-                  ],
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Home-screen swipe shift',
+                  style: AppTheme.cardTitleStyle(scheme),
                 ),
-              ),
-              const SizedBox(width: 8),
-              _buildValuePill(
-                child: Text(
-                  '${_gravityFlowSpeed.toStringAsFixed(2)} t/s max',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: scheme.onPrimaryContainer,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
+                const SizedBox(height: 2),
+                Text(
+                  'Pan horizontally as you swipe launcher pages',
+                  style: AppTheme.cardSubtitleStyle(scheme),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              SizedBox(
-                width: 44,
-                child: Text(
-                  'Flow',
-                  style: TextStyle(fontSize: 11, color: scheme.outline),
-                ),
-              ),
-              Expanded(
-                child: SliderTheme(
-                  data: _compactSliderTheme(context),
-                  child: Slider(
-                    value:
-                        _gravityFlowSpeed.clamp(_minGravitySpeed, _maxFlowSpeed),
-                    min: _minGravitySpeed,
-                    max: _maxFlowSpeed,
-                    divisions: 18,
-                    semanticFormatterCallback: (v) =>
-                        '${v.toStringAsFixed(2)} tiles per second maximum',
-                    onChanged: (v) => setState(() {
-                      _gravityFlowSpeed = ((v / 0.05).round() * 0.05)
-                          .clamp(_minGravitySpeed, _maxFlowSpeed);
-                    }),
-                    onChangeEnd: (_) => HapticFeedback.selectionClick(),
-                  ),
-                ),
-              ),
-            ],
+          Switch(
+            value: _swipeShiftEnabled,
+            onChanged: (v) {
+              HapticFeedback.selectionClick();
+              setState(() {
+                _clearStatus();
+                _userTouchedSwipeShift = true;
+                _swipeShiftEnabled = v;
+              });
+            },
           ),
-          const SizedBox(height: 4),
-          _buildSwipeShiftRow(standalone: false),
         ],
       ),
     );
@@ -3016,16 +3682,12 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                   children: [
                     Text(
                       'Tile animation',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: scheme.onSurface,
-                      ),
+                      style: AppTheme.cardTitleStyle(scheme),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       'GIF playback · turn off to freeze on a frame',
-                      style: TextStyle(fontSize: 11, color: scheme.outline),
+                      style: AppTheme.cardSubtitleStyle(scheme),
                     ),
                   ],
                 ),
@@ -3044,7 +3706,10 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                   width: 44,
                   child: Text(
                     'Speed',
-                    style: TextStyle(fontSize: 11, color: scheme.outline),
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
                 Expanded(
@@ -3063,17 +3728,16 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                GestureDetector(
-                  onDoubleTap: _hasSpeedChanged ? _resetSpeed : null,
-                  child: _buildValuePill(
-                    child: Text(
-                      _formatSpeed(_speed),
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: scheme.onPrimaryContainer,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
+                _buildValuePill(
+                  onReset: _hasSpeedChanged ? _resetSpeed : null,
+                  resetTooltip: 'Reset playback speed',
+                  child: Text(
+                    _formatSpeed(_speed),
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: AppTheme.activeForeground(scheme),
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
                 ),
@@ -3089,7 +3753,10 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                   children: [
                     Text(
                       'Frozen frame',
-                      style: TextStyle(fontSize: 11, color: scheme.outline),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: scheme.onSurfaceVariant,
+                      ),
                     ),
                     _buildValuePill(
                       child: Text(
@@ -3097,14 +3764,14 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w600,
-                          color: scheme.onPrimaryContainer,
+                          color: AppTheme.activeForeground(scheme),
                           fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 2),
                 _buildFrameScrubberRow(),
               ],
             ),
@@ -3132,16 +3799,12 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                   children: [
                     Text(
                       'Frozen frame',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: scheme.onSurface,
-                      ),
+                      style: AppTheme.cardTitleStyle(scheme),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       'Pick the exact GIF frame to render as PNG',
-                      style: TextStyle(fontSize: 11, color: scheme.outline),
+                      style: AppTheme.cardSubtitleStyle(scheme),
                     ),
                   ],
                 ),
@@ -3153,14 +3816,14 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
-                    color: scheme.onPrimaryContainer,
+                    color: AppTheme.activeForeground(scheme),
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 4),
           _buildFrameScrubberRow(),
         ],
       ),
@@ -3212,26 +3875,30 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     final enabled = onTap != null;
     return Tooltip(
       message: tooltip,
-      child: Material(
-        color: scheme.surfaceContainerHigh.withValues(
-          alpha: enabled ? 1.0 : 0.45,
-        ),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
-          side: BorderSide(color: scheme.outlineVariant),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: SizedBox(
-            width: 28,
-            height: 28,
-            child: Icon(
-              icon,
-              size: 18,
-              color: enabled
-                  ? scheme.onSurface
-                  : scheme.onSurface.withValues(alpha: 0.35),
+      child: InkResponse(
+        onTap: onTap,
+        radius: 24,
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: Center(
+            child: Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHigh.withValues(
+                  alpha: enabled ? 1.0 : 0.45,
+                ),
+                borderRadius: BorderRadius.circular(AppTheme.controlRadius),
+                border: Border.all(color: scheme.outlineVariant),
+              ),
+              child: Icon(
+                icon,
+                size: 20,
+                color: enabled
+                    ? scheme.onSurface
+                    : scheme.onSurface.withValues(alpha: 0.35),
+              ),
             ),
           ),
         ),
@@ -3242,11 +3909,15 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
   Widget _buildStaticModeInfoBanner() {
     final scheme = Theme.of(context).colorScheme;
     final accent = scheme.tertiary;
+    final bodyCopy = _liveWallpaperActive
+        ? 'Live motion and sensors are off. Applying replaces your current live wallpaper with a zero-battery PNG.'
+        : 'Live motion and sensors are off. Renders a zero-battery static PNG.';
+
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
       decoration: BoxDecoration(
         color: accent.withValues(alpha: 0.09),
-        borderRadius: BorderRadius.circular(13),
+        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
         border: Border.all(color: accent.withValues(alpha: 0.28)),
       ),
       child: Row(
@@ -3270,10 +3941,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                       color: accent,
                     ),
                   ),
-                  const TextSpan(
-                    text:
-                        'Live motion and sensors are off. Applying replaces your current live wallpaper with a zero-battery PNG.',
-                  ),
+                  TextSpan(text: bodyCopy),
                 ],
               ),
             ),
@@ -3292,31 +3960,52 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     return Tooltip(
       message: '${direction.angle}° · ${direction.label}',
       child: Material(
-        color: active ? scheme.primary : scheme.surfaceContainerHigh,
+        color: active ? AppTheme.activeFill(scheme) : scheme.surfaceContainerHigh,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
-          side: BorderSide(
-            color: active ? scheme.primary : scheme.outlineVariant,
-          ),
+          borderRadius: BorderRadius.circular(AppTheme.controlRadius),
+          side: active
+              ? AppTheme.activeBorder(scheme)
+              : AppTheme.inactiveBorder(scheme),
         ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: () {
             if (_driftAngle == direction.angle) return;
             HapticFeedback.selectionClick();
-            setState(() => _driftAngle = direction.angle);
+            setState(() {
+              _clearStatus();
+              _driftAngle = direction.angle;
+            });
+            _bumpMotionHudVisibility();
           },
           child: SizedBox(
-            height: 30,
-            child: Center(
-              child: Text(
-                direction.arrow,
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                  color: active ? scheme.onPrimary : scheme.onSurfaceVariant,
+            height: 40,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  direction.arrow,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                    color: active
+                        ? AppTheme.activeForeground(scheme)
+                        : scheme.onSurface,
+                  ),
                 ),
-              ),
+                const SizedBox(width: 4),
+                Text(
+                  '${direction.angle}°',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                    color: active
+                        ? AppTheme.activeForeground(scheme)
+                        : scheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -3336,8 +4025,6 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
         _buildCrispPixelsCard(),
         const SizedBox(height: 12),
         _buildColorsCard(),
-        const SizedBox(height: 12),
-        _buildAlignmentCard(),
       ],
     );
   }
@@ -3352,18 +4039,11 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Crisp pixels',
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w500,
-                    color: scheme.onSurface,
-                  ),
-                ),
+                Text('Crisp pixels', style: AppTheme.cardTitleStyle(scheme)),
                 const SizedBox(height: 2),
                 Text(
                   'Nearest-neighbor sampling for pixel art',
-                  style: TextStyle(fontSize: 11, color: scheme.outline),
+                  style: AppTheme.cardSubtitleStyle(scheme),
                 ),
               ],
             ),
@@ -3372,7 +4052,10 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
             value: _crispPixels,
             onChanged: (v) {
               HapticFeedback.selectionClick();
-              setState(() => _crispPixels = v);
+              setState(() {
+                _clearStatus();
+                _crispPixels = v;
+              });
             },
           ),
         ],
@@ -3384,7 +4067,75 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     final scheme = Theme.of(context).colorScheme;
     final enabled = _hasTransparency;
 
-    final innerContent = Padding(
+    if (!enabled) {
+      return CustomPaint(
+        painter: _DashedRRectPainter(
+          radius: AppTheme.cardRadius,
+          color: scheme.outline.withValues(alpha: 0.65),
+        ),
+        child: Material(
+          color: scheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () {
+              HapticFeedback.selectionClick();
+              _setStatus(
+                'This tile is opaque — background and tint colors only apply to tiles with transparency.',
+              );
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 12),
+              child: Row(
+                children: [
+                  Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(
+                        AppTheme.controlRadius,
+                      ),
+                    ),
+                    child: Icon(
+                      Icons.palette_outlined,
+                      size: 18,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Colors unavailable',
+                          style: AppTheme.cardTitleStyle(scheme).copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Tile has no transparent areas · tap for details',
+                          style: AppTheme.cardSubtitleStyle(scheme),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(
+                    Icons.info_outline_rounded,
+                    size: 18,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return _buildSettingCard(
       padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -3393,17 +4144,10 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
+              Text('Colors', style: AppTheme.cardTitleStyle(scheme)),
               Text(
-                'Colors',
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w500,
-                  color: scheme.onSurface,
-                ),
-              ),
-              Text(
-                enabled ? 'Tap swatch to edit' : 'Unavailable · tile is opaque',
-                style: TextStyle(fontSize: 11, color: scheme.outline),
+                'Tap swatch to edit',
+                style: AppTheme.cardSubtitleStyle(scheme),
               ),
             ],
           ),
@@ -3413,28 +4157,20 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
               Expanded(
                 child: _buildColorSwatchItem(
                   title: 'Background',
-                  subtitle: enabled ? _formatHex(_backgroundColor) : 'Disabled',
-                  color: enabled ? _backgroundColor : null,
-                  disabled: !enabled,
-                  onTap: enabled
-                      ? () => _openColorPickerSheet(isTint: false)
-                      : null,
+                  subtitle: _formatHex(_backgroundColor),
+                  color: _backgroundColor,
+                  onTap: () => _openColorPickerSheet(isTint: false),
                 ),
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: _buildColorSwatchItem(
                   title: 'Tile tint',
-                  subtitle: !enabled
-                      ? 'Disabled'
-                      : (_tintColor == null
-                          ? 'Original'
-                          : _formatHex(_tintColor!)),
-                  color: enabled ? _tintColor : null,
-                  disabled: !enabled,
-                  onTap: enabled
-                      ? () => _openColorPickerSheet(isTint: true)
-                      : null,
+                  subtitle: _tintColor == null
+                      ? 'Original'
+                      : _formatHex(_tintColor!),
+                  color: _tintColor,
+                  onTap: () => _openColorPickerSheet(isTint: true),
                 ),
               ),
             ],
@@ -3442,64 +4178,33 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
         ],
       ),
     );
-
-    if (!enabled) {
-      return IgnorePointer(
-        child: Opacity(
-          opacity: 0.42,
-          child: CustomPaint(
-            painter: _DashedRRectPainter(
-              radius: 16,
-              color: scheme.outlineVariant,
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(16),
-              child: ColoredBox(
-                color: scheme.surfaceContainerLow,
-                child: innerContent,
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Container(
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: scheme.outlineVariant),
-      ),
-      child: innerContent,
-    );
   }
 
   Widget _buildColorSwatchItem({
     required String title,
     required String subtitle,
     required Color? color,
-    required bool disabled,
-    required VoidCallback? onTap,
+    required VoidCallback onTap,
   }) {
     final scheme = Theme.of(context).colorScheme;
     return Material(
       color: scheme.surfaceContainerHigh,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: scheme.outlineVariant),
+        borderRadius: BorderRadius.circular(AppTheme.controlRadius),
+        side: AppTheme.inactiveBorder(scheme),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
           child: Row(
             children: [
               Container(
-                width: 24,
-                height: 24,
+                width: 28,
+                height: 28,
                 decoration: BoxDecoration(
-                  shape: BoxShape.circle,
+                  borderRadius: BorderRadius.circular(AppTheme.pillRadius),
                   color: color ?? scheme.surfaceContainerHighest,
                   border: Border.all(
                     color: scheme.onSurface.withValues(alpha: 0.25),
@@ -3508,9 +4213,9 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                 ),
                 child: color == null
                     ? Icon(
-                        disabled ? Icons.not_interested : Icons.block,
-                        size: 13,
-                        color: scheme.outline,
+                        Icons.block,
+                        size: 14,
+                        color: scheme.onSurfaceVariant,
                       )
                     : null,
               ),
@@ -3526,7 +4231,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 12.5,
-                        fontWeight: FontWeight.w500,
+                        fontWeight: FontWeight.w600,
                         color: scheme.onSurface,
                       ),
                     ),
@@ -3536,7 +4241,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 11,
-                        color: scheme.outline,
+                        color: scheme.onSurfaceVariant,
                         fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
@@ -3550,84 +4255,6 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     );
   }
 
-  Widget _buildAlignmentCard() {
-    final scheme = Theme.of(context).colorScheme;
-    final statusText = _hasOffset
-        ? 'Shifted (${(_offsetX * 100).round()}%, ${(_offsetY * 100).round()}%) · drag preview'
-        : 'Centered (0, 0) · drag preview to shift';
-
-    return _buildSettingCard(
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Pattern alignment',
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w500,
-                    color: scheme.onSurface,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  statusText,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: scheme.outline,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          Opacity(
-            opacity: _hasOffset ? 1.0 : 0.55,
-            child: Material(
-              color: _hasOffset
-                  ? scheme.primaryContainer
-                  : scheme.surfaceContainerHigh,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(9),
-                side: BorderSide(
-                  color: _hasOffset ? scheme.primary : scheme.outlineVariant,
-                ),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                onTap: _hasOffset ? _resetAlignment : null,
-                child: SizedBox(
-                  height: 30,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: Center(
-                      child: Text(
-                        'Reset',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight:
-                              _hasOffset ? FontWeight.w600 : FontWeight.w500,
-                          color: _hasOffset
-                              ? scheme.onPrimaryContainer
-                              : scheme.outline,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   // ---------------------------------------------------------------------------
   // Bottom Action Row
   // ---------------------------------------------------------------------------
@@ -3636,10 +4263,14 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     final scheme = Theme.of(context).colorScheme;
     final editingStaticTarget =
         widget.editingTarget != null && !widget.initialIsLive;
+    final editingActiveLiveTile =
+        widget.editingTarget != null &&
+        widget.initialIsLive &&
+        _isActiveLiveTile;
 
     if (_isRemotePreviewOnly) {
       return SizedBox(
-        height: 46,
+        height: 48,
         child: FilledButton.icon(
           style: FilledButton.styleFrom(
             shape: const StadiumBorder(),
@@ -3662,28 +4293,46 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     final String primaryLabel;
 
     if (_outputLive) {
-      primaryAction = _applying ? null : () => _applyLiveWallpaper();
-      primaryIcon = Icons.motion_photos_on;
-      primaryLabel = _liveWallpaperActive
-          ? 'Update live wallpaper'
-          : 'Set as live wallpaper';
+      if (editingActiveLiveTile && !_hasUnsavedChanges) {
+        primaryAction = null;
+        primaryIcon = Icons.check_circle_outline;
+        primaryLabel = 'Up to date';
+      } else if (_isActiveLiveTile) {
+        primaryAction = _canAct ? () => _applyLiveWallpaper() : null;
+        primaryIcon = Icons.motion_photos_on;
+        primaryLabel = 'Update live wallpaper';
+      } else if (_liveWallpaperActive) {
+        primaryAction = _canAct ? () => _applyLiveWallpaper() : null;
+        primaryIcon = Icons.motion_photos_on;
+        primaryLabel = 'Switch live wallpaper';
+      } else {
+        primaryAction = _canAct ? () => _applyLiveWallpaper() : null;
+        primaryIcon = Icons.motion_photos_on;
+        primaryLabel = 'Set as live wallpaper';
+      }
     } else if (editingStaticTarget) {
-      primaryAction =
-          _applying ? null : () => _applyWallpaper(widget.editingTarget!);
-      primaryIcon = Icons.save_outlined;
-      primaryLabel = 'Update ${_targetDisplayName(widget.editingTarget!)}';
+      if (!_hasUnsavedChanges) {
+        primaryAction = null;
+        primaryIcon = Icons.check_circle_outline;
+        primaryLabel = 'Up to date';
+      } else {
+        primaryAction =
+            _canAct ? () => _applyWallpaper(widget.editingTarget!) : null;
+        primaryIcon = Icons.save_outlined;
+        primaryLabel = 'Update ${_targetDisplayName(widget.editingTarget!)}';
+      }
     } else {
-      final target = widget.editingTarget ?? WallpaperTarget.home;
-      primaryAction = _applying ? null : () => _applyWallpaper(target);
+      primaryAction =
+          _canAct ? () => _applyWallpaper(WallpaperTarget.home) : null;
       primaryIcon = Icons.wallpaper;
-      primaryLabel = 'Apply static wallpaper';
+      primaryLabel = 'Apply to Home screen';
     }
 
     return Row(
       children: [
         Expanded(
           child: SizedBox(
-            height: 46,
+            height: 48,
             child: FilledButton.icon(
               style: FilledButton.styleFrom(
                 shape: const StadiumBorder(),
@@ -3704,7 +4353,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
         ),
         const SizedBox(width: 8),
         SizedBox(
-          height: 46,
+          height: 48,
           child: OutlinedButton(
             style: OutlinedButton.styleFrom(
               backgroundColor: scheme.surfaceContainerHigh,
@@ -3714,13 +4363,13 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 16),
               textStyle: const TextStyle(
                 fontSize: 13.5,
-                fontWeight: FontWeight.w500,
+                fontWeight: FontWeight.w600,
               ),
             ),
-            onPressed: _applying ? null : _onApplyPressed,
-            child: Row(
+            onPressed: _canAct ? _onApplyPressed : null,
+            child: const Row(
               mainAxisSize: MainAxisSize.min,
-              children: const [
+              children: [
                 Text('More'),
                 SizedBox(width: 4),
                 Icon(Icons.keyboard_arrow_down_rounded, size: 18),
@@ -3745,7 +4394,7 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     return Container(
       decoration: BoxDecoration(
         color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
         border: Border.all(color: scheme.outlineVariant),
       ),
       padding: padding,
@@ -3753,19 +4402,50 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     );
   }
 
-  Widget _buildValuePill({required Widget child}) {
+  Widget _buildValuePill({
+    required Widget child,
+    VoidCallback? onReset,
+    String? resetTooltip,
+  }) {
     final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 2.5),
-      decoration: BoxDecoration(
-        color: scheme.primaryContainer.withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-          color: scheme.primary.withValues(alpha: 0.24),
+    final pill = Material(
+      color: AppTheme.activeFill(scheme),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppTheme.pillRadius),
+        side: BorderSide(
+          color: scheme.primary.withValues(alpha: onReset != null ? 0.55 : 0.24),
         ),
       ),
-      child: child,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onReset,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(9, 4, onReset != null ? 7 : 9, 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              child,
+              if (onReset != null) ...[
+                const SizedBox(width: 5),
+                Icon(
+                  Icons.replay_rounded,
+                  size: 13,
+                  color: AppTheme.activeForeground(scheme),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
+
+    if (onReset != null) {
+      return Tooltip(
+        message: resetTooltip ?? 'Tap to reset',
+        child: pill,
+      );
+    }
+    return pill;
   }
 
   SliderThemeData _compactSliderTheme(
@@ -3795,59 +4475,73 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      resizeToAvoidBottomInset: false,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () {
-              FocusScope.of(context).unfocus();
-              if (_hudHidden) {
-                setState(() => _hudHidden = false);
-              }
-            },
-            onPanUpdate: _onPreviewDragUpdate,
-            child: RepaintBoundary(child: _buildPreview()),
-          ),
-          AnimatedOpacity(
-            opacity: _hudHidden ? 0 : 1,
-            duration: const Duration(milliseconds: 150),
-            child: IgnorePointer(
-              ignoring: _hudHidden,
-              child: Padding(
-                padding: EdgeInsets.only(
-                  bottom: MediaQuery.viewInsetsOf(context).bottom,
+    final scheme = Theme.of(context).colorScheme;
+    final allowDirectPop = _bypassPopConfirm || !_hasUnsavedChanges;
+
+    return PopScope(
+      canPop: allowDirectPop && !_applying,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop || _applying) return;
+        _confirmDiscardAndPop();
+      },
+      child: Scaffold(
+        backgroundColor: scheme.surface,
+        resizeToAvoidBottomInset: false,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                FocusScope.of(context).unfocus();
+                if (_hudHidden) _exitHiddenHud();
+              },
+              onPanUpdate: _onPreviewDragUpdate,
+              child: RepaintBoundary(child: _buildPreview()),
+            ),
+            AnimatedOpacity(
+              opacity: _hudHidden ? 0 : 1,
+              duration: const Duration(milliseconds: 150),
+              child: IgnorePointer(
+                ignoring: _hudHidden,
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    bottom: MediaQuery.viewInsetsOf(context).bottom,
+                  ),
+                  child: _buildHud(),
                 ),
-                child: _buildHud(),
               ),
             ),
-          ),
-          if (_hudHidden)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: MediaQuery.viewPaddingOf(context).bottom + 20,
-              child: Center(
-                child: IgnorePointer(
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: Colors.black54,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: const Text(
-                      'Tap anywhere to show controls',
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
+            if (_hudHidden)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: MediaQuery.viewPaddingOf(context).bottom + 20,
+                child: Center(
+                  child: IgnorePointer(
+                    child: AnimatedOpacity(
+                      opacity: _showHiddenHudHint ? 1.0 : 0.0,
+                      duration: const Duration(milliseconds: 300),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.62),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: const Text(
+                          'Tap anywhere to show controls',
+                          style: TextStyle(color: Colors.white, fontSize: 12),
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -3940,7 +4634,6 @@ class _PatternDiagramPainter extends CustomPainter {
         canvas.drawPath(topEdge, paint);
         canvas.drawPath(bottomEdge, paint);
       case TilePatternMode.mirror:
-        // Dashed vertical center axis
         const dash = 2.5;
         const gap = 2.0;
         var y = 3.0;
@@ -3985,7 +4678,7 @@ class _DashedRRectPainter extends CustomPainter {
     final paint = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.1;
+      ..strokeWidth = 1.2;
 
     final rrect = RRect.fromRectAndRadius(
       Rect.fromLTWH(0.5, 0.5, size.width - 1, size.height - 1),
@@ -4034,7 +4727,7 @@ class _MovementModeIconPainter extends CustomPainter {
       ..strokeJoin = StrokeJoin.round;
 
     switch (mode) {
-      case MovementMode.still:
+      case MovementMode.none:
         canvas.drawCircle(const Offset(12, 12), 8, stroke);
         canvas.drawLine(const Offset(6.5, 6.5), const Offset(17.5, 17.5), stroke);
 
@@ -4132,7 +4825,10 @@ class _MotionHudPainter extends CustomPainter {
         for (final m in refPath.computeMetrics()) {
           var d = 0.0;
           while (d < m.length) {
-            canvas.drawPath(m.extractPath(d, math.min(d + 3.0, m.length)), dashPaint);
+            canvas.drawPath(
+              m.extractPath(d, math.min(d + 3.0, m.length)),
+              dashPaint,
+            );
             d += 6.0;
           }
         }
@@ -4179,7 +4875,6 @@ class _MotionHudPainter extends CustomPainter {
       case MovementMode.gravity:
         const outerR = 32.0;
         const deadzoneR = outerR * 0.34;
-        // Dashed outer ring
         final outerPath = Path()
           ..addOval(Rect.fromCircle(center: center, radius: outerR));
         final outerPaint = Paint()
@@ -4189,11 +4884,13 @@ class _MotionHudPainter extends CustomPainter {
         for (final m in outerPath.computeMetrics()) {
           var d = 0.0;
           while (d < m.length) {
-            canvas.drawPath(m.extractPath(d, math.min(d + 3.0, m.length)), outerPaint);
+            canvas.drawPath(
+              m.extractPath(d, math.min(d + 3.0, m.length)),
+              outerPaint,
+            );
             d += 6.0;
           }
         }
-        // Inner deadzone circle
         canvas.drawCircle(
           center,
           deadzoneR,
@@ -4209,7 +4906,6 @@ class _MotionHudPainter extends CustomPainter {
             ..style = PaintingStyle.stroke
             ..strokeWidth = 1.0,
         );
-        // Live downhill gravity vector (-tiltX, -tiltY)
         final gx = -tiltX;
         final gy = -tiltY;
         final r = math.sqrt(gx * gx + gy * gy);
@@ -4233,7 +4929,10 @@ class _MotionHudPainter extends CustomPainter {
           if (active) {
             final angle = math.atan2(dirY, dirX);
             final tri = Path()
-              ..moveTo(tip.dx + math.cos(angle) * 4, tip.dy + math.sin(angle) * 4)
+              ..moveTo(
+                tip.dx + math.cos(angle) * 4,
+                tip.dy + math.sin(angle) * 4,
+              )
               ..lineTo(
                 tip.dx + math.cos(angle + 2.4) * 7,
                 tip.dy + math.sin(angle + 2.4) * 7,
@@ -4251,7 +4950,6 @@ class _MotionHudPainter extends CustomPainter {
             );
           }
         }
-        // Center pivot dot
         canvas.drawCircle(
           center,
           3.0,
@@ -4260,7 +4958,7 @@ class _MotionHudPainter extends CustomPainter {
             ..style = PaintingStyle.fill,
         );
 
-      case MovementMode.still:
+      case MovementMode.none:
         break;
     }
   }

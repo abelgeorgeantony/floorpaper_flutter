@@ -18,7 +18,7 @@ data class LiveWallpaperConfig(
     val crispPixels: Boolean = false,
     val patternMode: String = "grid",
     val tintColor: Int? = null,
-    val movementMode: String = MODE_STILL,
+    val movementMode: String = MODE_NONE,
     val tiltDepth: Float = DEFAULT_TILT_DEPTH,
     val flowSpeed: Float = DEFAULT_DRIFT_SPEED,
     val driftAngle: Int = 0,
@@ -30,7 +30,7 @@ data class LiveWallpaperConfig(
         const val PREFS_NAME = "floorpaper_live_wallpaper"
         const val KEY_VERSION = "version"
 
-        const val MODE_STILL = "still"
+        const val MODE_NONE = "none"
         const val MODE_TILT = "tilt"
         const val MODE_DRIFT = "drift"
         const val MODE_GRAVITY = "gravity"
@@ -44,7 +44,7 @@ data class LiveWallpaperConfig(
         const val DEFAULT_DRIFT_SPEED = 0.25f
         const val DEFAULT_GRAVITY_SPEED = 0.45f
 
-        private val VALID_MODES = setOf(MODE_STILL, MODE_TILT, MODE_DRIFT, MODE_GRAVITY)
+        private val VALID_MODES = setOf(MODE_NONE, MODE_TILT, MODE_DRIFT, MODE_GRAVITY)
 
         private const val KEY_TILE_PATH = "tile_path"
         private const val KEY_COLUMNS = "columns"
@@ -69,8 +69,14 @@ data class LiveWallpaperConfig(
         private const val LEGACY_KEY_DRIFT_SPEED = "drift_speed"
         private const val LEGACY_KEY_TILT_MOTION = "tilt_motion_enabled"
 
-        fun normalizeMovementMode(raw: String?): String =
-            if (raw != null && raw in VALID_MODES) raw else MODE_STILL
+        fun normalizeMovementMode(raw: String?): String = when {
+            raw == "still" -> MODE_NONE
+            raw != null && raw in VALID_MODES -> raw
+            else -> MODE_NONE
+        }
+
+        private fun normalizeRotation(degrees: Int): Int =
+            ((degrees % 360) + 360) % 360
 
         fun prefs(context: Context): SharedPreferences =
             context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -93,7 +99,7 @@ data class LiveWallpaperConfig(
             val swipeShiftEnabled: Boolean
 
             if (p.contains(KEY_MOVEMENT_MODE)) {
-                movementMode = normalizeMovementMode(p.getString(KEY_MOVEMENT_MODE, MODE_STILL))
+                movementMode = normalizeMovementMode(p.getString(KEY_MOVEMENT_MODE, MODE_NONE))
                 val defaultFlow = if (movementMode == MODE_GRAVITY) {
                     DEFAULT_GRAVITY_SPEED
                 } else {
@@ -118,7 +124,7 @@ data class LiveWallpaperConfig(
                         swipeShiftEnabled = true
                     }
                     else -> {
-                        movementMode = MODE_STILL
+                        movementMode = MODE_NONE
                         flowSpeed = DEFAULT_DRIFT_SPEED
                         swipeShiftEnabled = false
                     }
@@ -131,7 +137,7 @@ data class LiveWallpaperConfig(
                 backgroundColor = p.getInt(KEY_BG_COLOR, 0xFF000000.toInt()),
                 offsetX = p.getFloat(KEY_OFFSET_X, 0f).coerceIn(-0.5f, 0.5f),
                 offsetY = p.getFloat(KEY_OFFSET_Y, 0f).coerceIn(-0.5f, 0.5f),
-                rotationDegrees = p.getInt(KEY_ROTATION, 0).coerceIn(-180, 180),
+                rotationDegrees = normalizeRotation(p.getInt(KEY_ROTATION, 0)),
                 speed = p.getFloat(KEY_SPEED, 1.0f).coerceIn(0.25f, 2.0f),
                 crispPixels = p.getBoolean(KEY_CRISP_PIXELS, false),
                 patternMode = p.getString(KEY_PATTERN_MODE, "grid") ?: "grid",
@@ -158,7 +164,7 @@ data class LiveWallpaperConfig(
                 .putInt(KEY_BG_COLOR, config.backgroundColor)
                 .putFloat(KEY_OFFSET_X, config.offsetX.coerceIn(-0.5f, 0.5f))
                 .putFloat(KEY_OFFSET_Y, config.offsetY.coerceIn(-0.5f, 0.5f))
-                .putInt(KEY_ROTATION, config.rotationDegrees.coerceIn(-180, 180))
+                .putInt(KEY_ROTATION, normalizeRotation(config.rotationDegrees))
                 .putFloat(KEY_SPEED, config.speed.coerceIn(0.25f, 2.0f))
                 .putBoolean(KEY_CRISP_PIXELS, config.crispPixels)
                 .putString(KEY_PATTERN_MODE, config.patternMode)

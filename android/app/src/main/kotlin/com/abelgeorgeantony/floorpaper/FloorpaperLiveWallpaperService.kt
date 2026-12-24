@@ -37,7 +37,7 @@ import kotlin.math.sin
  * Native Android live wallpaper engine that tiles animated GIFs (or moving
  * static images) across the screen using GPU-accelerated [BitmapShader] tiling.
  *
- * Supports four mutually exclusive spatial movement modes (`still`, `tilt`,
+ * Supports four mutually exclusive spatial movement modes (`none`, `tilt`,
  * `drift`, `gravity`), decoupled launcher swipe shift (`swipeShiftEnabled`),
  * real GIF frame freezing (`frozenFrameIndex`), and Battery Saver auto-pause.
  */

@@ -11,12 +11,17 @@ class AppSettings extends ChangeNotifier {
   AppSettings._();
   static final AppSettings instance = AppSettings._();
 
+  static const int maxRecentColors = 8;
+
   ThemeMode _themeMode = ThemeMode.dark;
   final Set<String> _favorites = <String>{};
+  final List<int> _recentColors = <int>[];
   bool _loaded = false;
 
   ThemeMode get themeMode => _themeMode;
   Set<String> get favorites => Set.unmodifiable(_favorites);
+  List<Color> get recentColors =>
+      List.unmodifiable(_recentColors.map(Color.new));
 
   bool isFavorite(String tileId) => _favorites.contains(tileId);
 
@@ -43,6 +48,12 @@ class AppSettings extends ChangeNotifier {
         _favorites
           ..clear()
           ..addAll(favs.whereType<String>());
+      }
+      final recents = decoded['recentColors'];
+      if (recents is List) {
+        _recentColors
+          ..clear()
+          ..addAll(recents.whereType<num>().map((n) => n.toInt()).take(maxRecentColors));
       }
       notifyListeners();
     } catch (_) {
@@ -75,6 +86,17 @@ class AppSettings extends ChangeNotifier {
     await _save();
   }
 
+  Future<void> addRecentColor(Color color) async {
+    final argb = color.toARGB32();
+    _recentColors.remove(argb);
+    _recentColors.insert(0, argb);
+    if (_recentColors.length > maxRecentColors) {
+      _recentColors.removeRange(maxRecentColors, _recentColors.length);
+    }
+    notifyListeners();
+    await _save();
+  }
+
   Future<void> _save() async {
     try {
       final f = await _file();
@@ -84,6 +106,7 @@ class AppSettings extends ChangeNotifier {
         jsonEncode({
           'themeMode': _themeMode.name,
           'favorites': _favorites.toList()..sort(),
+          'recentColors': _recentColors,
         }),
         flush: true,
       );

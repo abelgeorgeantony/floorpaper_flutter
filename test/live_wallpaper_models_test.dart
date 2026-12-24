@@ -188,9 +188,27 @@ void main() {
 
       final roundTripped = CurrentWallpaper.fromJson(original.toJson());
       expect(roundTripped.isLive, isFalse);
-      expect(roundTripped.movementMode, MovementMode.still);
+      expect(roundTripped.movementMode, MovementMode.none);
       expect(roundTripped.frozenFrameIndex, 13);
       expect(roundTripped.configSummary, 'Columns: 5 · Frame 14');
+    });
+
+    test('backward-compatible deserialization maps legacy "still" to none and wraps negative rotation', () {
+      final migrated = CurrentWallpaper.fromJson({
+        'tileId': 'geometry__argyle',
+        'columns': 8,
+        'pages': 1,
+        'mode': 'singlePage',
+        'target': 'home',
+        'appliedAt': '2026-10-11T05:45:06Z',
+        'isLive': true,
+        'movementMode': 'still',
+        'rotationDegrees': -45,
+      });
+
+      expect(migrated.movementMode, MovementMode.none);
+      expect(migrated.rotationDegrees, 315);
+      expect(migrated.configSummary, 'Live · Columns: 8');
     });
 
     test('backward-compatible deserialization migrates legacy driftSpeed', () {
@@ -230,7 +248,7 @@ void main() {
       expect(migrated.swipeShiftEnabled, isTrue);
     });
 
-    test('legacy JSON without motion fields defaults cleanly to still', () {
+    test('legacy JSON without motion fields defaults cleanly to none', () {
       final legacy = CurrentWallpaper.fromJson({
         'tileId': 'geometry__argyle',
         'columns': 8,
@@ -245,7 +263,7 @@ void main() {
       expect(legacy.crispPixels, isFalse);
       expect(legacy.patternMode, TilePatternMode.grid);
       expect(legacy.tintColor, isNull);
-      expect(legacy.movementMode, MovementMode.still);
+      expect(legacy.movementMode, MovementMode.none);
       expect(legacy.tiltDepth, closeTo(0.08, 0.001));
       expect(legacy.flowSpeed, closeTo(0.25, 0.001));
       expect(legacy.swipeShiftEnabled, isFalse);

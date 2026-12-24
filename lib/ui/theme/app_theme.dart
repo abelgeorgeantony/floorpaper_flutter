@@ -12,6 +12,35 @@ class AppTheme {
   static const Radius radiusSm = Radius.circular(8);
   static const Radius radiusMd = Radius.circular(12);
 
+  // Shared editor surface & control tokens.
+  static const double cardRadius = 16;
+  static const double controlRadius = 10;
+  static const double pillRadius = 8;
+  static const double sheetRadius = 24;
+
+  static TextStyle cardTitleStyle(ColorScheme scheme) => TextStyle(
+        fontSize: 13.5,
+        fontWeight: FontWeight.w600,
+        color: scheme.onSurface,
+      );
+
+  static TextStyle cardSubtitleStyle(ColorScheme scheme) => TextStyle(
+        fontSize: 11.5,
+        color: scheme.onSurfaceVariant,
+      );
+
+  static Color activeFill(ColorScheme scheme) =>
+      scheme.primaryContainer.withValues(alpha: 0.55);
+
+  static Color activeForeground(ColorScheme scheme) =>
+      scheme.onPrimaryContainer;
+
+  static BorderSide activeBorder(ColorScheme scheme) =>
+      BorderSide(color: scheme.primary, width: 1.5);
+
+  static BorderSide inactiveBorder(ColorScheme scheme) =>
+      BorderSide(color: scheme.outlineVariant, width: 1);
+
   static ThemeData build(Brightness brightness) {
     final scheme = ColorScheme.fromSeed(
       seedColor: const Color(0xFF5B6ABF),

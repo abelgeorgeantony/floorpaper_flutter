@@ -4,15 +4,15 @@ import 'wallpaper_target.dart';
 
 /// Mutually exclusive spatial movement modes for live wallpapers.
 enum MovementMode {
-  still,
+  none,
   tilt,
   drift,
   gravity;
 
   String get label {
     switch (this) {
-      case MovementMode.still:
-        return 'Still';
+      case MovementMode.none:
+        return 'None';
       case MovementMode.tilt:
         return 'Tilt';
       case MovementMode.drift:
@@ -23,10 +23,11 @@ enum MovementMode {
   }
 
   static MovementMode fromName(String? name) {
+    if (name == 'still') return MovementMode.none;
     for (final mode in values) {
       if (mode.name == name) return mode;
     }
-    return MovementMode.still;
+    return MovementMode.none;
   }
 }
 
@@ -61,7 +62,7 @@ class CurrentWallpaper {
   final double offsetX;
   final double offsetY;
 
-  /// Applied tile rotation in whole degrees. Range [-180, 180].
+  /// Applied tile rotation in whole degrees, normalized to [0, 360) in 45° steps.
   /// Defaults to 0 so older saved records load without rotation.
   final int rotationDegrees;
 
@@ -118,7 +119,7 @@ class CurrentWallpaper {
     this.crispPixels = false,
     this.patternMode = TilePatternMode.grid,
     this.tintColor,
-    this.movementMode = MovementMode.still,
+    this.movementMode = MovementMode.none,
     this.tiltDepth = defaultTiltDepth,
     this.flowSpeed = defaultDriftSpeed,
     this.driftAngle = 0,
@@ -130,7 +131,7 @@ class CurrentWallpaper {
     final parts = <String>[];
     if (isLive) {
       switch (movementMode) {
-        case MovementMode.still:
+        case MovementMode.none:
           parts.add('Live');
         case MovementMode.tilt:
           parts.add('Live Tilt');
@@ -223,7 +224,7 @@ class CurrentWallpaper {
       flowSpeed = defaultDriftSpeed;
       swipeShiftEnabled = true;
     } else {
-      movementMode = MovementMode.still;
+      movementMode = MovementMode.none;
       flowSpeed = defaultDriftSpeed;
       swipeShiftEnabled = false;
     }
@@ -231,6 +232,8 @@ class CurrentWallpaper {
     final tiltDepth =
         ((json['tiltDepth'] as num?)?.toDouble() ?? defaultTiltDepth)
             .clamp(minTiltDepth, maxTiltDepth);
+    final rawRotation = (json['rotationDegrees'] as num?)?.toInt() ?? 0;
+    final normalizedRotation = ((rawRotation % 360) + 360) % 360;
     final rawAngle = (json['driftAngle'] as num?)?.toInt() ?? 0;
     final normalizedAngle = ((rawAngle % 360) + 360) % 360;
     final rawFrozen = (json['frozenFrameIndex'] as num?)?.toInt();
@@ -254,7 +257,7 @@ class CurrentWallpaper {
       backgroundColor: json['backgroundColor'] as int? ?? 0xFF000000,
       offsetX: (json['offsetX'] as num?)?.toDouble() ?? 0.0,
       offsetY: (json['offsetY'] as num?)?.toDouble() ?? 0.0,
-      rotationDegrees: (json['rotationDegrees'] as num?)?.toInt() ?? 0,
+      rotationDegrees: normalizedRotation,
       isLive: json['isLive'] as bool? ?? false,
       animationSpeed: (json['animationSpeed'] as num?)?.toDouble() ?? 1.0,
       crispPixels: json['crispPixels'] as bool? ?? false,
