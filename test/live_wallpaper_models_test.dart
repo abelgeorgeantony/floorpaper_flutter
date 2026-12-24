@@ -87,7 +87,7 @@ void main() {
   });
 
   group('CurrentWallpaper live & rendering fields', () {
-    test('round-trips all new fields and formats configSummary', () {
+    test('round-trips Drift mode and formats configSummary', () {
       final original = CurrentWallpaper(
         tileId: 'animated__pixel_orange_lava',
         columns: 6,
@@ -104,9 +104,10 @@ void main() {
         crispPixels: true,
         patternMode: TilePatternMode.brick,
         tintColor: 0xFFFF00AA,
-        driftSpeed: 0.35,
+        movementMode: MovementMode.drift,
+        flowSpeed: 0.35,
         driftAngle: 135,
-        tiltMotionEnabled: true,
+        swipeShiftEnabled: true,
       );
 
       final roundTripped = CurrentWallpaper.fromJson(original.toJson());
@@ -115,13 +116,121 @@ void main() {
       expect(roundTripped.crispPixels, isTrue);
       expect(roundTripped.patternMode, TilePatternMode.brick);
       expect(roundTripped.tintColor, 0xFFFF00AA);
-      expect(roundTripped.driftSpeed, closeTo(0.35, 0.001));
+      expect(roundTripped.movementMode, MovementMode.drift);
+      expect(roundTripped.flowSpeed, closeTo(0.35, 0.001));
       expect(roundTripped.driftAngle, 135);
-      expect(roundTripped.tiltMotionEnabled, isTrue);
-      expect(roundTripped.configSummary, 'Live Drift · Columns: 6 · Brick · 1.5×');
+      expect(roundTripped.swipeShiftEnabled, isTrue);
+      expect(roundTripped.frozenFrameIndex, isNull);
+      expect(
+        roundTripped.configSummary,
+        'Live Drift · Columns: 6 · Brick · 1.5×',
+      );
     });
 
-    test('legacy JSON without new fields defaults cleanly', () {
+    test('round-trips Gravity mode with frozen frame index', () {
+      final original = CurrentWallpaper(
+        tileId: 'animated__stars',
+        columns: 4,
+        pages: 1,
+        mode: WallpaperMode.singlePage,
+        target: WallpaperTarget.home,
+        appliedAt: DateTime.utc(2026, 12, 22, 12, 0, 0),
+        isLive: true,
+        movementMode: MovementMode.gravity,
+        flowSpeed: 0.6,
+        swipeShiftEnabled: false,
+        frozenFrameIndex: 13,
+      );
+
+      final roundTripped = CurrentWallpaper.fromJson(original.toJson());
+      expect(roundTripped.movementMode, MovementMode.gravity);
+      expect(roundTripped.flowSpeed, closeTo(0.6, 0.001));
+      expect(roundTripped.swipeShiftEnabled, isFalse);
+      expect(roundTripped.frozenFrameIndex, 13);
+      expect(
+        roundTripped.configSummary,
+        'Live Gravity · Columns: 4 · Frame 14',
+      );
+    });
+
+    test('round-trips Tilt mode with custom tiltDepth', () {
+      final original = CurrentWallpaper(
+        tileId: 'space__nebula',
+        columns: 3,
+        pages: 1,
+        mode: WallpaperMode.singlePage,
+        target: WallpaperTarget.home,
+        appliedAt: DateTime.utc(2026, 12, 22, 12, 0, 0),
+        isLive: true,
+        movementMode: MovementMode.tilt,
+        tiltDepth: 0.12,
+        swipeShiftEnabled: true,
+      );
+
+      final roundTripped = CurrentWallpaper.fromJson(original.toJson());
+      expect(roundTripped.movementMode, MovementMode.tilt);
+      expect(roundTripped.tiltDepth, closeTo(0.12, 0.001));
+      expect(roundTripped.swipeShiftEnabled, isTrue);
+      expect(roundTripped.configSummary, 'Live Tilt · Columns: 3');
+    });
+
+    test('round-trips Static wallpaper with frozenFrameIndex', () {
+      final original = CurrentWallpaper(
+        tileId: 'animated__stars',
+        columns: 5,
+        pages: 1,
+        mode: WallpaperMode.singlePage,
+        target: WallpaperTarget.lock,
+        appliedAt: DateTime.utc(2026, 12, 22, 12, 0, 0),
+        isLive: false,
+        frozenFrameIndex: 13,
+      );
+
+      final roundTripped = CurrentWallpaper.fromJson(original.toJson());
+      expect(roundTripped.isLive, isFalse);
+      expect(roundTripped.movementMode, MovementMode.still);
+      expect(roundTripped.frozenFrameIndex, 13);
+      expect(roundTripped.configSummary, 'Columns: 5 · Frame 14');
+    });
+
+    test('backward-compatible deserialization migrates legacy driftSpeed', () {
+      final migrated = CurrentWallpaper.fromJson({
+        'tileId': 'geometry__argyle',
+        'columns': 8,
+        'pages': 1,
+        'mode': 'singlePage',
+        'target': 'home',
+        'appliedAt': '2026-10-11T05:45:06Z',
+        'isLive': true,
+        'driftSpeed': 0.4,
+        'driftAngle': 90,
+        'tiltMotionEnabled': true,
+      });
+
+      expect(migrated.movementMode, MovementMode.drift);
+      expect(migrated.flowSpeed, closeTo(0.4, 0.001));
+      expect(migrated.driftAngle, 90);
+      expect(migrated.swipeShiftEnabled, isFalse);
+    });
+
+    test('backward-compatible deserialization migrates legacy tiltMotionEnabled', () {
+      final migrated = CurrentWallpaper.fromJson({
+        'tileId': 'geometry__argyle',
+        'columns': 8,
+        'pages': 1,
+        'mode': 'singlePage',
+        'target': 'home',
+        'appliedAt': '2026-10-11T05:45:06Z',
+        'isLive': true,
+        'tiltMotionEnabled': true,
+      });
+
+      expect(migrated.movementMode, MovementMode.tilt);
+      expect(migrated.tiltDepth, closeTo(0.08, 0.001));
+      expect(migrated.swipeShiftEnabled, isTrue);
+    });
+
+    test('legacy JSON without motion fields defaults cleanly to still', () {
       final legacy = CurrentWallpaper.fromJson({
         'tileId': 'geometry__argyle',
         'columns': 8,
@@ -136,8 +245,11 @@ void main() {
       expect(legacy.crispPixels, isFalse);
       expect(legacy.patternMode, TilePatternMode.grid);
       expect(legacy.tintColor, isNull);
-      expect(legacy.driftSpeed, 0.0);
-      expect(legacy.tiltMotionEnabled, isFalse);
+      expect(legacy.movementMode, MovementMode.still);
+      expect(legacy.tiltDepth, closeTo(0.08, 0.001));
+      expect(legacy.flowSpeed, closeTo(0.25, 0.001));
+      expect(legacy.swipeShiftEnabled, isFalse);
+      expect(legacy.frozenFrameIndex, isNull);
       expect(legacy.configSummary, 'Columns: 8');
     });
   });

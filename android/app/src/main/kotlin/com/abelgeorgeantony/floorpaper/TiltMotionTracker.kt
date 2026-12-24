@@ -25,12 +25,17 @@ import kotlin.math.tanh
  * posture (upright, tilted, flat, or lying down) and naturally recenters if the
  * user turns around or changes posture.
  *
+ * In [gravityMode], baseline recentering uses a much slower time constant
+ * (`30s` vs `3.5s`) so holding a slight tilt sustains steady gravity-steered
+ * drift while still relaxing gracefully across major posture changes.
+ *
  * Falls back automatically to [Sensor.TYPE_ROTATION_VECTOR],
  * [Sensor.TYPE_GRAVITY], or [Sensor.TYPE_ACCELEROMETER] on devices without a
  * gyroscope.
  */
 class TiltMotionTracker(
     context: Context,
+    gravityMode: Boolean = false,
     private val onTiltChanged: (x: Float, y: Float) -> Unit,
 ) : SensorEventListener {
 
@@ -38,6 +43,7 @@ class TiltMotionTracker(
         context.applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private var gravityMode: Boolean = gravityMode
     private var activeSensor: Sensor? = null
     private var usingQuaternion = false
     private var running = false
@@ -69,6 +75,15 @@ class TiltMotionTracker(
 
     val currentY: Float
         get() = smoothY
+
+    fun setGravityMode(enabled: Boolean) {
+        if (this.gravityMode == enabled) return
+        this.gravityMode = enabled
+        if (running) {
+            // Re-anchor cleanly to the current posture when switching physics mode.
+            resetState()
+        }
+    }
 
     fun start(): Boolean {
         if (running) return true
@@ -136,6 +151,9 @@ class TiltMotionTracker(
         }
         lastTimestampNs = ts
 
+        val recenterTau = if (gravityMode) GRAVITY_RECENTER_TAU_SEC else RECENTER_TAU_SEC
+        val recenterAlpha = 1f - exp(-dtSec / recenterTau)
+
         val targetX: Float
         val targetY: Float
 
@@ -162,7 +180,6 @@ class TiltMotionTracker(
             }
 
             // Gently recenter baseline toward current holding posture.
-            val recenterAlpha = 1f - exp(-dtSec / RECENTER_TAU_SEC)
             qRef[0] += (qNow[0] - qRef[0]) * recenterAlpha
             qRef[1] += (qNow[1] - qRef[1]) * recenterAlpha
             qRef[2] += (qNow[2] - qRef[2]) * recenterAlpha
@@ -192,7 +209,9 @@ class TiltMotionTracker(
             val angleX = 2f * atan2(rx, rw)
             val angleY = 2f * atan2(ry, rw)
 
-            // Optical behind-the-glass depth direction in screen pixel coords.
+            // Optical behind-the-glass depth direction in screen pixel coords:
+            // Dropping right edge (angleY > 0) -> targetX < 0
+            // Dropping bottom edge (angleX > 0) -> targetY < 0
             targetX = -tanh((angleY / MAX_TILT_RAD).toDouble()).toFloat()
             targetY = -tanh((angleX / MAX_TILT_RAD).toDouble()).toFloat()
         } else {
@@ -222,7 +241,6 @@ class TiltMotionTracker(
             val gy = gravY / norm
             val gz = gravZ / norm
 
-            val recenterAlpha = 1f - exp(-dtSec / RECENTER_TAU_SEC)
             gRefX += (gx - gRefX) * recenterAlpha
             gRefY += (gy - gRefY) * recenterAlpha
             gRefZ += (gz - gRefZ) * recenterAlpha
@@ -240,7 +258,7 @@ class TiltMotionTracker(
             val dPitch = wrapPi(pitch - pitchRef)
 
             targetX = tanh((dRoll / MAX_TILT_RAD).toDouble()).toFloat()
-            targetY = -tanh((dPitch / MAX_TILT_RAD).toDouble()).toFloat()
+            targetY = tanh((dPitch / MAX_TILT_RAD).toDouble()).toFloat()
         }
 
         val smoothAlpha = 1f - exp(-dtSec / SMOOTH_TAU_SEC)
@@ -286,8 +304,11 @@ class TiltMotionTracker(
         /** Tilt angle (~20°) where tanh reaches ~76% of max shift. */
         private const val MAX_TILT_RAD = 0.35f
 
-        /** Time constant (seconds) for baseline posture recentering. */
+        /** Time constant (seconds) for baseline posture recentering in Tilt mode. */
         private const val RECENTER_TAU_SEC = 3.5f
+
+        /** Much slower recentering in Gravity mode so holding a tilt sustains flow. */
+        private const val GRAVITY_RECENTER_TAU_SEC = 30.0f
 
         /** Low-pass smoothing time constant (seconds) to kill hand micro-jitter. */
         private const val SMOOTH_TAU_SEC = 0.06f

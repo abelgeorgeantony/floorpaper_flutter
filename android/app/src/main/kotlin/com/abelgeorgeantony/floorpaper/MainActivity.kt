@@ -301,9 +301,13 @@ class MainActivity : FlutterActivity() {
             tiltChannelName,
         ).setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                val gravityMode = (arguments as? Map<*, *>)?.get("gravityMode") as? Boolean ?: false
                 tiltEventSink = events
                 previewTiltTracker?.stop()
-                previewTiltTracker = TiltMotionTracker(applicationContext) { x, y ->
+                previewTiltTracker = TiltMotionTracker(
+                    context = applicationContext,
+                    gravityMode = gravityMode,
+                ) { x, y ->
                     tiltEventSink?.success(doubleArrayOf(x.toDouble(), y.toDouble()))
                 }.also { it.start() }
             }
@@ -368,9 +372,21 @@ class MainActivity : FlutterActivity() {
                     val crispPixels = call.argument<Boolean>("crispPixels") ?: false
                     val patternMode = call.argument<String>("patternMode") ?: "grid"
                     val tintColor = call.argument<Number>("tintColor")?.toLong()?.toInt()
-                    val driftSpeed = call.argument<Number>("driftSpeed")?.toFloat() ?: 0f
+                    val movementMode = LiveWallpaperConfig.normalizeMovementMode(
+                        call.argument<String>("movementMode"),
+                    )
+                    val tiltDepth = call.argument<Number>("tiltDepth")?.toFloat()
+                        ?: LiveWallpaperConfig.DEFAULT_TILT_DEPTH
+                    val defaultFlow = if (movementMode == LiveWallpaperConfig.MODE_GRAVITY) {
+                        LiveWallpaperConfig.DEFAULT_GRAVITY_SPEED
+                    } else {
+                        LiveWallpaperConfig.DEFAULT_DRIFT_SPEED
+                    }
+                    val flowSpeed = call.argument<Number>("flowSpeed")?.toFloat() ?: defaultFlow
                     val driftAngle = call.argument<Int>("driftAngle") ?: 0
-                    val tiltMotionEnabled = call.argument<Boolean>("tiltMotionEnabled") ?: false
+                    val swipeShiftEnabled = call.argument<Boolean>("swipeShiftEnabled") ?: false
+                    val frozenFrameIndex = call.argument<Number>("frozenFrameIndex")?.toInt()
+                        ?.takeIf { it >= 0 }
                     val stageForPicker = call.argument<Boolean>("stageForPicker") ?: false
 
                     executor.execute {
@@ -398,9 +414,12 @@ class MainActivity : FlutterActivity() {
                                     crispPixels = crispPixels,
                                     patternMode = patternMode,
                                     tintColor = tintColor,
-                                    driftSpeed = driftSpeed,
+                                    movementMode = movementMode,
+                                    tiltDepth = tiltDepth,
+                                    flowSpeed = flowSpeed,
                                     driftAngle = driftAngle,
-                                    tiltMotionEnabled = tiltMotionEnabled,
+                                    swipeShiftEnabled = swipeShiftEnabled,
+                                    frozenFrameIndex = frozenFrameIndex,
                                 ),
                             )
                             val active = isLiveWallpaperActive()

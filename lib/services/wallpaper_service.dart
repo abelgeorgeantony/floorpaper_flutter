@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 
+import '../models/current_wallpaper.dart';
 import '../models/screen_info.dart';
 import '../models/tiling_config.dart';
 import '../models/wallpaper_target.dart';
@@ -20,8 +21,9 @@ class WallpaperService {
   /// Streams normalized phone-tilt motion offsets `(-1.0 .. +1.0)` from the
   /// native [TiltMotionTracker] so the Preview screen mirrors the live
   /// wallpaper's exact tilt physics.
-  Stream<({double x, double y})> tiltMotionStream() {
-    return _tiltChannel.receiveBroadcastStream().map((event) {
+  Stream<({double x, double y})> tiltMotionStream({bool gravityMode = false}) {
+    return _tiltChannel
+        .receiveBroadcastStream({'gravityMode': gravityMode}).map((event) {
       if (event is List && event.length >= 2) {
         final x = (event[0] as num).toDouble();
         final y = (event[1] as num).toDouble();
@@ -90,9 +92,12 @@ class WallpaperService {
     bool crispPixels = false,
     TilePatternMode patternMode = TilePatternMode.grid,
     int? tintColor,
-    double driftSpeed = 0.0,
+    MovementMode movementMode = MovementMode.still,
+    double tiltDepth = CurrentWallpaper.defaultTiltDepth,
+    double flowSpeed = CurrentWallpaper.defaultDriftSpeed,
     int driftAngle = 0,
-    bool tiltMotionEnabled = false,
+    bool swipeShiftEnabled = false,
+    int? frozenFrameIndex,
     bool stageForPicker = false,
   }) async {
     final active = await _channel.invokeMethod<bool>('setLiveWallpaperConfig', {
@@ -106,9 +111,12 @@ class WallpaperService {
       'crispPixels': crispPixels,
       'patternMode': patternMode.name,
       'tintColor': tintColor,
-      'driftSpeed': driftSpeed,
+      'movementMode': movementMode.name,
+      'tiltDepth': tiltDepth,
+      'flowSpeed': flowSpeed,
       'driftAngle': driftAngle,
-      'tiltMotionEnabled': tiltMotionEnabled,
+      'swipeShiftEnabled': swipeShiftEnabled,
+      'frozenFrameIndex': frozenFrameIndex,
       'stageForPicker': stageForPicker,
     });
     return active ?? false;

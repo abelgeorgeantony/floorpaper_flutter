@@ -26,20 +26,20 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Native Android live wallpaper engine that tiles animated GIFs (or drifting
+ * Native Android live wallpaper engine that tiles animated GIFs (or moving
  * static images) across the screen using GPU-accelerated [BitmapShader] tiling.
  *
- * Mirrors the exact tiling, alignment, background-color, crisp-pixel, pattern
- * mode (grid/brick/halfDrop/mirror), foreground tint, and discrete rotation
- * semantics of Flutter's `tiler.dart`, plus tilt motion, launcher scroll shift,
- * and Battery Saver auto-pause, without keeping a Dart/Flutter engine alive in
- * the background.
+ * Supports four mutually exclusive spatial movement modes (`still`, `tilt`,
+ * `drift`, `gravity`), decoupled launcher swipe shift (`swipeShiftEnabled`),
+ * real GIF frame freezing (`frozenFrameIndex`), and Battery Saver auto-pause.
  */
 class FloorpaperLiveWallpaperService : WallpaperService() {
 
@@ -95,10 +95,11 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
         // Phone-tilt motion offset (-1.0 .. +1.0) from TiltMotionTracker.
         private var tiltX = 0f
         private var tiltY = 0f
-        private var tiltDrawPending = false
+        private var singleRedrawPending = false
+        private var loopScheduled = false
 
-        private val tiltDrawRunnable = Runnable {
-            tiltDrawPending = false
+        private val singleRedrawRunnable = Runnable {
+            singleRedrawPending = false
             if (visible && surfaceReady) {
                 drawCurrentFrameOnce()
             }
@@ -107,16 +108,31 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
         private val tiltTracker = TiltMotionTracker(applicationContext) { x, y ->
             tiltX = x
             tiltY = y
-            requestTiltRedraw()
+            val cfg = config ?: return@TiltMotionTracker
+            if (!visible || !surfaceReady || powerSaveMode) return@TiltMotionTracker
+
+            when (cfg.movementMode) {
+                LiveWallpaperConfig.MODE_TILT -> requestSingleRedraw()
+                LiveWallpaperConfig.MODE_GRAVITY -> {
+                    if (!loopScheduled && hypot(x, y) > GRAVITY_DEADZONE) {
+                        startLoop()
+                    }
+                }
+            }
         }
 
-        // Smooth continuous drift state (in fractional tile units).
+        // Smooth continuous drift & gravity-flow state (in fractional tile units).
         private var driftOffsetX = 0f
         private var driftOffsetY = 0f
+        private var velX = 0f
+        private var velY = 0f
         private var lastTickUptimeMs = 0L
         private var frameElapsedMs = 0L
 
-        private val drawRunnable = Runnable { drawAndScheduleNext() }
+        private val drawRunnable = Runnable {
+            loopScheduled = false
+            drawAndScheduleNext()
+        }
 
         private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == LiveWallpaperConfig.KEY_VERSION || key == null) {
@@ -200,7 +216,9 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
             super.onOffsetsChanged(xOffset, yOffset, xOffsetStep, yOffsetStep, xPixelOffset, yPixelOffset)
             if (abs(xOffset - launcherXOffset) < 0.0005f) return
             launcherXOffset = xOffset
-            requestTiltRedraw()
+            if (config?.swipeShiftEnabled == true) {
+                requestSingleRedraw()
+            }
         }
 
         override fun onVisibilityChanged(visible: Boolean) {
@@ -227,8 +245,8 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
         override fun onDestroy() {
             stopLoop()
             tiltTracker.stop()
-            mainHandler.removeCallbacks(tiltDrawRunnable)
-            tiltDrawPending = false
+            mainHandler.removeCallbacks(singleRedrawRunnable)
+            singleRedrawPending = false
             loadGeneration.incrementAndGet()
             try {
                 applicationContext.unregisterReceiver(powerSaveReceiver)
@@ -243,31 +261,44 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
             super.onDestroy()
         }
 
+        /**
+         * Run [TiltMotionTracker] ONLY when visible, surfaceReady, not in
+         * Battery Saver, and movementMode is `"tilt"` or `"gravity"`.
+         * [LiveWallpaperConfig.swipeShiftEnabled] operates with zero sensor overhead.
+         */
         private fun syncTiltSensor() {
-            val shouldTrack = visible && surfaceReady && !powerSaveMode && config?.tiltMotionEnabled == true
+            val mode = config?.movementMode
+            val shouldTrack = visible && surfaceReady && !powerSaveMode &&
+                (mode == LiveWallpaperConfig.MODE_TILT || mode == LiveWallpaperConfig.MODE_GRAVITY)
             if (shouldTrack) {
+                tiltTracker.setGravityMode(mode == LiveWallpaperConfig.MODE_GRAVITY)
                 tiltTracker.start()
             } else {
                 tiltTracker.stop()
                 tiltX = 0f
                 tiltY = 0f
-                mainHandler.removeCallbacks(tiltDrawRunnable)
-                tiltDrawPending = false
+                velX = 0f
+                velY = 0f
             }
         }
 
-        private fun requestTiltRedraw() {
-            val cfg = config ?: return
-            if (!visible || !surfaceReady || !cfg.tiltMotionEnabled) return
-            // Drift already redraws continuously at ~30 FPS.
-            if (!powerSaveMode && cfg.driftSpeed > 0.001f) return
-            if (!tiltDrawPending) {
-                tiltDrawPending = true
-                mainHandler.post(tiltDrawRunnable)
+        private fun requestSingleRedraw() {
+            if (!visible || !surfaceReady) return
+            // Skip redundant single redraw if continuous 30fps loop is active.
+            if (loopScheduled && !powerSaveMode) {
+                val mode = config?.movementMode
+                if (mode == LiveWallpaperConfig.MODE_DRIFT || mode == LiveWallpaperConfig.MODE_GRAVITY) {
+                    return
+                }
+            }
+            if (!singleRedrawPending) {
+                singleRedrawPending = true
+                mainHandler.post(singleRedrawRunnable)
             }
         }
 
         private fun onConfigUpdated() {
+            val previousMode = config?.movementMode
             val latest = LiveWallpaperConfig.load(applicationContext)
             config = latest
             syncTiltSensor()
@@ -281,6 +312,17 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
                 return
             }
 
+            if (previousMode != latest.movementMode) {
+                if (latest.movementMode != LiveWallpaperConfig.MODE_DRIFT &&
+                    latest.movementMode != LiveWallpaperConfig.MODE_GRAVITY
+                ) {
+                    driftOffsetX = 0f
+                    driftOffsetY = 0f
+                }
+                velX = 0f
+                velY = 0f
+            }
+
             val fileMod = File(latest.tilePath).lastModified()
             val needsDecode = current == null ||
                 current.tilePath != latest.tilePath ||
@@ -291,7 +333,11 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
             if (needsDecode) {
                 reloadTileIfNeeded()
             } else {
-                // Only layout/color/tint/crisp/speed/drift/tilt changed.
+                // Clamp frameIndex immediately if frozenFrameIndex was set.
+                val frozen = latest.frozenFrameIndex
+                if (frozen != null && current.frames.isNotEmpty()) {
+                    frameIndex = frozen.coerceIn(0, current.frames.lastIndex)
+                }
                 if (visible) {
                     startLoop()
                 } else {
@@ -314,10 +360,17 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
                     tilePaint.shader = null
                     loadedTile?.recycle()
                     loadedTile = decoded
-                    frameIndex = 0
+                    val frozen = config?.frozenFrameIndex
+                    frameIndex = if (frozen != null && decoded != null && decoded.frames.isNotEmpty()) {
+                        frozen.coerceIn(0, decoded.frames.lastIndex)
+                    } else {
+                        0
+                    }
                     frameElapsedMs = 0L
                     driftOffsetX = 0f
                     driftOffsetY = 0f
+                    velX = 0f
+                    velY = 0f
                     lastTickUptimeMs = SystemClock.uptimeMillis()
                     if (visible) {
                         startLoop()
@@ -332,17 +385,24 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
             stopLoop()
             if (!visible || !surfaceReady) return
             lastTickUptimeMs = SystemClock.uptimeMillis()
+            loopScheduled = true
             mainHandler.post(drawRunnable)
         }
 
         private fun stopLoop() {
+            loopScheduled = false
             mainHandler.removeCallbacks(drawRunnable)
+            mainHandler.removeCallbacks(singleRedrawRunnable)
+            singleRedrawPending = false
         }
 
         private fun drawCurrentFrameOnce() {
             if (!surfaceReady || surfaceWidth <= 0 || surfaceHeight <= 0) return
             drawFrame()
         }
+
+        private fun wrapOffset(value: Float, period: Float): Float =
+            ((value % period) + period) % period
 
         private fun drawAndScheduleNext() {
             if (!visible || !surfaceReady || surfaceWidth <= 0 || surfaceHeight <= 0) return
@@ -357,43 +417,93 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
             val dtMs = if (lastTickUptimeMs > 0L) (now - lastTickUptimeMs).coerceIn(0L, 250L) else 0L
             lastTickUptimeMs = now
 
-            val hasAnimFrames = tile.frames.size > 1
-            val hasDrift = cfg.driftSpeed > 0.001f
+            // Lock to frozenFrameIndex when requested.
+            val frozen = cfg.frozenFrameIndex
+            if (frozen != null) {
+                frameIndex = frozen.coerceIn(0, tile.frames.lastIndex)
+            }
+            val isTileAnimating = tile.frames.size > 1 && frozen == null
 
             if (powerSaveMode) {
                 drawFrame()
                 return
             }
 
-            // Advance continuous drift if enabled.
-            if (hasDrift && dtMs > 0L) {
-                val dtSec = dtMs / 1000f
-                val rad = Math.toRadians(cfg.driftAngle.toDouble())
-                val step = cfg.driftSpeed * dtSec
-                val wrapPeriod = if (cfg.patternMode == "mirror") 2f else 1f
-                driftOffsetX = ((driftOffsetX + (cos(rad) * step).toFloat()) % wrapPeriod + wrapPeriod) % wrapPeriod
-                driftOffsetY = ((driftOffsetY + (sin(rad) * step).toFloat()) % wrapPeriod + wrapPeriod) % wrapPeriod
+            val dtSec = dtMs / 1000f
+            val wrapPeriod = if (cfg.patternMode == "mirror") 2f else 1f
+            var gravityActive = false
+
+            when (cfg.movementMode) {
+                LiveWallpaperConfig.MODE_DRIFT -> {
+                    velX = 0f
+                    velY = 0f
+                    if (dtMs > 0L) {
+                        val rad = Math.toRadians(cfg.driftAngle.toDouble())
+                        val step = cfg.flowSpeed * dtSec
+                        driftOffsetX = wrapOffset(driftOffsetX + (cos(rad) * step).toFloat(), wrapPeriod)
+                        driftOffsetY = wrapOffset(driftOffsetY + (sin(rad) * step).toFloat(), wrapPeriod)
+                    }
+                }
+
+                LiveWallpaperConfig.MODE_GRAVITY -> {
+                    // Negate tiltX/tiltY to get physical downhill screen direction
+                    // (+X right when right edge drops, +Y down when bottom edge drops).
+                    val gx = -tiltX
+                    val gy = -tiltY
+                    val r = hypot(gx, gy)
+                    val targetVx: Float
+                    val targetVy: Float
+                    if (r > GRAVITY_DEADZONE) {
+                        val t = ((r - GRAVITY_DEADZONE) / (1f - GRAVITY_DEADZONE)).coerceIn(0f, 1f)
+                        val mag = t * t * (3f - 2f * t) * cfg.flowSpeed
+                        targetVx = (gx / r) * mag
+                        targetVy = (gy / r) * mag
+                    } else {
+                        targetVx = 0f
+                        targetVy = 0f
+                    }
+
+                    if (dtMs > 0L) {
+                        val damp = 1f - exp(-dtSec / GRAVITY_DAMP_TAU_SEC)
+                        velX += (targetVx - velX) * damp
+                        velY += (targetVy - velY) * damp
+                        if (abs(velX) < VELOCITY_EPSILON && targetVx == 0f) velX = 0f
+                        if (abs(velY) < VELOCITY_EPSILON && targetVy == 0f) velY = 0f
+                        // tx = -(offsetX + driftOffsetX) * cellW, so subtracting vel * dtSec
+                        // moves the pattern right when velX > 0 and down when velY > 0.
+                        driftOffsetX = wrapOffset(driftOffsetX - velX * dtSec, wrapPeriod)
+                        driftOffsetY = wrapOffset(driftOffsetY - velY * dtSec, wrapPeriod)
+                    }
+                    gravityActive = hypot(velX, velY) >= VELOCITY_EPSILON || r > GRAVITY_DEADZONE
+                }
+
+                else -> {
+                    velX = 0f
+                    velY = 0f
+                }
             }
 
-            // Advance GIF frame index based on elapsed time.
             val currentFrame = tile.frames[frameIndex % tile.frames.size]
             val speed = cfg.speed.coerceIn(0.25f, 2.0f)
             val frameDurationMs = max(MIN_EFFECTIVE_DELAY_MS, (currentFrame.delayMs / speed).toLong())
 
             drawFrame()
 
-            if (hasAnimFrames && !hasDrift) {
-                frameIndex = (frameIndex + 1) % tile.frames.size
-                mainHandler.postDelayed(drawRunnable, frameDurationMs)
-            } else if (hasDrift) {
-                if (hasAnimFrames) {
+            val needsContinuousTick = (cfg.movementMode == LiveWallpaperConfig.MODE_DRIFT) || gravityActive
+            if (needsContinuousTick) {
+                if (isTileAnimating) {
                     frameElapsedMs += dtMs
                     if (frameElapsedMs >= frameDurationMs) {
                         frameElapsedMs %= frameDurationMs
                         frameIndex = (frameIndex + 1) % tile.frames.size
                     }
                 }
-                mainHandler.postDelayed(drawRunnable, DRIFT_TICK_MS)
+                loopScheduled = true
+                mainHandler.postDelayed(drawRunnable, FLOW_TICK_MS)
+            } else if (isTileAnimating) {
+                frameIndex = (frameIndex + 1) % tile.frames.size
+                loopScheduled = true
+                mainHandler.postDelayed(drawRunnable, frameDurationMs)
             }
         }
 
@@ -425,7 +535,8 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
                 canvas.drawColor(bgColor)
 
                 if (cfg != null && tile != null && tile.frames.isNotEmpty()) {
-                    val idx = frameIndex % tile.frames.size
+                    val idx = cfg.frozenFrameIndex?.coerceIn(0, tile.frames.lastIndex)
+                        ?: (frameIndex % tile.frames.size)
                     val frame = tile.frames[idx]
                     val sourceW = frame.bitmap.width.toFloat()
                     val sourceH = frame.bitmap.height.toFloat()
@@ -437,18 +548,31 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
                         val tileW = max(1f, sourceW * scale)
                         val tileH = max(1f, sourceH * scale)
 
-                        // Unit cell dimensions for fractional offset & drift.
+                        // Unit cell dimensions for fractional offset & flow.
                         val cellW = if (cfg.patternMode == "halfDrop") tileW / 2f else tileW
                         val cellH = if (cfg.patternMode == "brick") tileH / 2f else tileH
 
-                        var tx = -(cfg.offsetX + driftOffsetX) * cellW
-                        var ty = -(cfg.offsetY + driftOffsetY) * cellH
+                        var tx: Float
+                        var ty: Float
+                        when (cfg.movementMode) {
+                            LiveWallpaperConfig.MODE_TILT -> {
+                                val maxTiltShift = canvasW * cfg.tiltDepth
+                                tx = -cfg.offsetX * cellW + tiltX * maxTiltShift
+                                ty = -cfg.offsetY * cellH + tiltY * maxTiltShift
+                            }
+                            LiveWallpaperConfig.MODE_DRIFT,
+                            LiveWallpaperConfig.MODE_GRAVITY -> {
+                                tx = -(cfg.offsetX + driftOffsetX) * cellW
+                                ty = -(cfg.offsetY + driftOffsetY) * cellH
+                            }
+                            else -> {
+                                tx = -cfg.offsetX * cellW
+                                ty = -cfg.offsetY * cellH
+                            }
+                        }
 
-                        if (cfg.tiltMotionEnabled) {
+                        if (cfg.swipeShiftEnabled) {
                             tx -= (launcherXOffset - 0.5f) * canvasW * LAUNCHER_SCROLL_FACTOR
-                            val maxTiltShift = canvasW * TILT_MOTION_FACTOR
-                            tx += tiltX * maxTiltShift
-                            ty += tiltY * maxTiltShift
                         }
 
                         shaderMatrix.reset()
@@ -658,13 +782,19 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
         /** Floor (~40 FPS max) to protect battery even at 2x speed on fast GIFs. */
         private const val MIN_EFFECTIVE_DELAY_MS = 25L
 
-        /** Smooth ~30 FPS tick interval when continuous drift is active. */
-        private const val DRIFT_TICK_MS = 33L
+        /** Smooth ~30 FPS tick interval for drift and gravity flow. */
+        private const val FLOW_TICK_MS = 33L
 
         /** Max horizontal shift from multi-page launcher swipe (fraction of screen width). */
         private const val LAUNCHER_SCROLL_FACTOR = 0.35f
 
-        /** Max X/Y shift from phone tilt (fraction of screen width). */
-        private const val TILT_MOTION_FACTOR = 0.08f
+        /** Radial deadzone (~4° in normalized tanh(angle / 0.35) space) for Gravity mode. */
+        private const val GRAVITY_DEADZONE = 0.20f
+
+        /** Velocity damping time constant (seconds) for Gravity mode inertia. */
+        private const val GRAVITY_DAMP_TAU_SEC = 0.18f
+
+        /** Velocity threshold below which Gravity mode coasts to rest and sleeps. */
+        private const val VELOCITY_EPSILON = 0.002f
     }
 }
