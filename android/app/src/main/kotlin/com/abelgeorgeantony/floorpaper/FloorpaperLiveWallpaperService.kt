@@ -440,8 +440,10 @@ class FloorpaperLiveWallpaperService : WallpaperService() {
                     if (dtMs > 0L) {
                         val rad = Math.toRadians(cfg.driftAngle.toDouble())
                         val step = cfg.flowSpeed * dtSec
-                        driftOffsetX = wrapOffset(driftOffsetX + (cos(rad) * step).toFloat(), wrapPeriod)
-                        driftOffsetY = wrapOffset(driftOffsetY + (sin(rad) * step).toFloat(), wrapPeriod)
+                        // tx = -(offsetX + driftOffsetX) * cellW, so subtracting cos/sin moves
+                        // the visible pattern in the direction of driftAngle (0° = right, 90° = down).
+                        driftOffsetX = wrapOffset(driftOffsetX - (cos(rad) * step).toFloat(), wrapPeriod)
+                        driftOffsetY = wrapOffset(driftOffsetY - (sin(rad) * step).toFloat(), wrapPeriod)
                     }
                 }
 

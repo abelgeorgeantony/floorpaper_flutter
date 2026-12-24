@@ -274,16 +274,18 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
 
   _EditorTab _activeTab = _EditorTab.layout;
 
-  static const List<({int angle, String arrow, String label})>
+  static const List<({int angle, String shortLabel, String label})>
       _driftDirections = [
-    (angle: 0, arrow: '→', label: 'Right'),
-    (angle: 45, arrow: '↘', label: 'Down-right'),
-    (angle: 90, arrow: '↓', label: 'Down'),
-    (angle: 135, arrow: '↙', label: 'Down-left'),
-    (angle: 180, arrow: '←', label: 'Left'),
-    (angle: 225, arrow: '↖', label: 'Up-left'),
-    (angle: 270, arrow: '↑', label: 'Up'),
-    (angle: 315, arrow: '↗', label: 'Up-right'),
+    // Row 1: Cardinals (N, E, S, W)
+    (angle: 270, shortLabel: 'N', label: 'Up'),
+    (angle: 0, shortLabel: 'E', label: 'Right'),
+    (angle: 90, shortLabel: 'S', label: 'Down'),
+    (angle: 180, shortLabel: 'W', label: 'Left'),
+    // Row 2: Diagonals (NE, SE, SW, NW)
+    (angle: 315, shortLabel: 'NE', label: 'Up-right'),
+    (angle: 45, shortLabel: 'SE', label: 'Down-right'),
+    (angle: 135, shortLabel: 'SW', label: 'Down-left'),
+    (angle: 225, shortLabel: 'NW', label: 'Up-left'),
   ];
 
   bool get _isRemotePreviewOnly => _resolvedTile == null;
@@ -833,11 +835,13 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
       if (_movementMode == MovementMode.drift) {
         final rad = _driftAngle * math.pi / 180.0;
         final step = _driftFlowSpeed * dt;
+        // tx = -(offsetX + extraOffsetX) * cellW, so subtracting cos/sin moves
+        // the visible pattern in the direction of _driftAngle (0° = right, 90° = down).
         setState(() {
           _previewDriftX =
-              _wrapOffset(_previewDriftX + math.cos(rad) * step, wrap);
+              _wrapOffset(_previewDriftX - math.cos(rad) * step, wrap);
           _previewDriftY =
-              _wrapOffset(_previewDriftY + math.sin(rad) * step, wrap);
+              _wrapOffset(_previewDriftY - math.sin(rad) * step, wrap);
         });
       } else if (_movementMode == MovementMode.gravity) {
         final gx = -_previewTiltX;
@@ -1571,13 +1575,19 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
     return 'Right';
   }
 
-  String _driftDirectionArrow(int angle) {
-    final normalized = ((angle % 360) + 360) % 360;
-    final snapped = ((normalized / 45.0).round() * 45) % 360;
-    for (final d in _driftDirections) {
-      if (d.angle == snapped) return d.arrow;
-    }
-    return '→';
+  Widget _buildDirectionArrowIcon(
+    int angle, {
+    double size = 18,
+    required Color color,
+  }) {
+    return Transform.rotate(
+      angle: angle * math.pi / 180.0,
+      child: Icon(
+        Icons.arrow_forward_rounded,
+        size: size,
+        color: color,
+      ),
+    );
   }
 
   String _formatHex(Color color) {
@@ -2685,8 +2695,6 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
         _buildPatternCards(),
         const SizedBox(height: 12),
         _buildRotationCard(),
-        const SizedBox(height: 12),
-        _buildAlignmentCard(),
       ],
     );
   }
@@ -3036,83 +3044,6 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
             ),
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildAlignmentCard() {
-    final scheme = Theme.of(context).colorScheme;
-    final String statusText;
-    if (_isContinuousFlowActive) {
-      statusText = _hasOffset
-          ? 'Offset (${(_offsetX * 100).round()}%, ${(_offsetY * 100).round()}%) · locked during ${_movementMode.label}'
-          : 'Drag-to-align paused while ${_movementMode.label} is active';
-    } else if (_hasOffset) {
-      statusText =
-          'Shifted (${(_offsetX * 100).round()}%, ${(_offsetY * 100).round()}%) · drag preview';
-    } else {
-      statusText = 'Centered (0, 0) · drag preview to shift';
-    }
-
-    return _buildSettingCard(
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Pattern alignment',
-                  style: AppTheme.cardTitleStyle(scheme),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  statusText,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTheme.cardSubtitleStyle(scheme).copyWith(
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          Material(
-            color: _hasOffset
-                ? AppTheme.activeFill(scheme)
-                : scheme.surfaceContainerHigh,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(AppTheme.controlRadius),
-              side: _hasOffset
-                  ? AppTheme.activeBorder(scheme)
-                  : AppTheme.inactiveBorder(scheme),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: _hasOffset ? _resetAlignment : null,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minWidth: 68, minHeight: 40),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  child: Center(
-                    child: Text(
-                      'Reset',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight:
-                            _hasOffset ? FontWeight.w600 : FontWeight.w500,
-                        color: _hasOffset
-                            ? AppTheme.activeForeground(scheme)
-                            : scheme.onSurfaceVariant.withValues(alpha: 0.55),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }
@@ -3489,14 +3420,25 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
             _buildValuePill(
               onReset: _hasDriftSpeedChanged ? _resetDriftSpeed : null,
               resetTooltip: 'Reset drift speed',
-              child: Text(
-                '${_driftFlowSpeed.toStringAsFixed(2)} t/s · ${_driftDirectionArrow(_driftAngle)}',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: AppTheme.activeForeground(scheme),
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '${_driftFlowSpeed.toStringAsFixed(2)} t/s',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: AppTheme.activeForeground(scheme),
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  _buildDirectionArrowIcon(
+                    _driftAngle,
+                    size: 13,
+                    color: AppTheme.activeForeground(scheme),
+                  ),
+                ],
               ),
             ),
           ],
@@ -3952,13 +3894,13 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
   }
 
   Widget _buildCompassButton(
-    ({int angle, String arrow, String label}) direction,
+    ({int angle, String shortLabel, String label}) direction,
   ) {
     final scheme = Theme.of(context).colorScheme;
     final active = _driftAngle == direction.angle;
 
     return Tooltip(
-      message: '${direction.angle}° · ${direction.label}',
+      message: '${direction.label} (${direction.shortLabel})',
       child: Material(
         color: active ? AppTheme.activeFill(scheme) : scheme.surfaceContainerHigh,
         shape: RoundedRectangleBorder(
@@ -3983,26 +3925,22 @@ class _TilePreviewScreenState extends State<TilePreviewScreen> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Text(
-                  direction.arrow,
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                    color: active
-                        ? AppTheme.activeForeground(scheme)
-                        : scheme.onSurface,
-                  ),
+                _buildDirectionArrowIcon(
+                  direction.angle,
+                  size: 18,
+                  color: active
+                      ? AppTheme.activeForeground(scheme)
+                      : scheme.onSurface,
                 ),
                 const SizedBox(width: 4),
                 Text(
-                  '${direction.angle}°',
+                  direction.shortLabel,
                   style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                    fontSize: 11,
+                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
                     color: active
                         ? AppTheme.activeForeground(scheme)
                         : scheme.onSurfaceVariant,
-                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
               ],
